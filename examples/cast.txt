@@ -1,0 +1,13 @@
+# cast.txt - [Một Ví Dụ] (Isekai/Game Fantasy)
+# Mỗi dòng: Tên<TAB>Giới tính, Tuổi/Chủng tộc, Vai trò/Mô tả ngắn. Tự xưng, gọi người, được gọi.
+# Timeline: dòng bắt đầu bằng @chRANGE (R = N, N-M hoặc N+) chỉ áp dụng cho chương đó.
+# Ghi chú: tên riêng giữ nguyên roman không dấu; mô tả + xưng hô viết có dấu.
+# Dùng: .venv/bin/python translate_epub.py truyen.epub --cast examples/cast.txt
+#
+Kazuma	nam, 20 tuổi, con người, nhân vật chính, rơi vào thế giới game, chơi kiểu thận trọng. Tự xưng: "tôi". Gọi Aria là "em". Được Aria gọi là "anh".
+Aria	nữ, 17 tuổi, con người, em gái của Kazuma. Tự xưng: "em". Gọi Kazuma là "anh". Được Kazuma gọi là "em".
+Old Man Hank	nam, 50 tuổi, con người, chủ quán trọ của hai anh em. Tự xưng: "tôi"/"chú". Gọi Kazuma và Aria là "cháu". Được họ gọi là "chú".
+# --- mối quan hệ thay đổi theo truyện ---
+@ch1-3	Kazuma và Aria mới gặp, chưa thân: hai người xưng hô "mày"/"tao" với nhau.
+@ch4+	Kazuma và Aria đã thân: Aria gọi Kazuma là "anh", Kazuma gọi Aria là "em".
+@ch10+	Kazuma lên cấp "anh hùng": từ chương đó thuộc hạ NPC gọi anh là "đại nhân".

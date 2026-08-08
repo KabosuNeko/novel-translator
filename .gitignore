@@ -1,0 +1,23 @@
+# Secrets — never commit API keys
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Translation cache / output
+_cache/
+*_cache/
+*.epub
+!sample_*.epub
+
+# Dịch phẩm đã hoàn thành (không commit — lớn + bản quyền)
+Translated/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store

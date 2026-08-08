@@ -1,0 +1,15 @@
+# glossary.txt - [Một Ví Dụ] (Isekai/Game Fantasy)
+# Mỗi dòng: Thuật ngữ gốc/Tên gốc<TAB>Bản dịch tiếng Việt
+# Dùng: .venv/bin/python translate_epub.py truyen.epub --glossary examples/glossary.txt
+#
+Kazuma	Kazuma
+Aria	Aria
+Old Man Hank	Chú Hank
+Crimson Guild	Hội Crimson
+Quest	Nhiệm vụ
+Status	Chỉ số
+Level	Cấp độ
+Skill	Kỹ năng
+Fireball	Quả cầu lửa
+Goblin	Goblin
+Elf	Tiên tộc
