@@ -88,10 +88,10 @@ những chương còn thiếu** từ cache — không lãng phí token.
 ```bash
 .venv/bin/python translate_epub.py a.epub --provider openrouter   # mặc định; bắt đầu từ OpenRouter
 .venv/bin/python translate_epub.py a.epub --provider groq         # chủ động dùng Groq trước
-.venv/bin/python translate_epub.py a.epub --provider ollama       # chỉ local, không fallback
+.venv/bin/python translate_epub.py a.epub --provider ollama      # chỉ local, không fallback
 ```
 
-## Các file nhãn hiệu (glossary / cast / instructions)
+## Files nhãn hiệu (glossary / cast / instructions)
 
 ### glossary — tên riêng, thuật ngữ
 
@@ -153,7 +153,7 @@ QA đọc ra từng chương và sửa ghim bằng tay (cache HTML). Sửa xong 
 rebuild EPUB — script dùng cache nên **không dịch lại gì**: chỉ cần rebuild.
 
 ```bash
-.venv/bin/python translate_epub.py "My Book/Volume 1.epub"   # cache đủ rồi → rebuild ~0 phút
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub"   # cache đủ → rebuild ~0 phút
 ```
 
 Tool cho agent (không phải model dịch): `examples/qa_review.txt` — bước kiểm tra
@@ -164,12 +164,50 @@ Khi đóng EPUB, script tự động (bật mặc định):
   EPUB3) cùng tiêu đề `dc:title`/`docTitle` được chuyển sang ngôn ngữ đích (nhãn
   lấy từ TOC HTML đã dịch, tiêu đề chỉ đổi phần "Volume N" -> "Tập N");
 - **Xóa trang NXB/credit + ảnh NXB**: (*tùy chọn, tắt mặc định*) chạy với
-  `--strip-publisher` (dùng riêng = từ khóa mặc định `copyright,sign,s colophon,
-  credit,logo,banner`; kèm `KW1,KW2` = từ khóa riêng). Khớp chuỗi con trên tên
-  file — áp dụng cho **cả trang `.xhtml` lẫn ảnh** (logo/banner NXB thường mang
-  tên NXB hoặc từ khóa nên bị bắt): gỡ file khỏi entries + manifest (+ spine +
+  `--strip-publisher` (dùng riêng = từ khóa mặc định `copyright,signup,sign-
+  up,colophon,credit,logo,banner`; kèm `KW1,KW2` = từ khóa riêng). Khớp chuỗi con
+  trên tên file — áp dụng cho **cả trang `.xhtml` lẫn ảnh** (logo/banner NXB
+  thường mang tên NXB nên bị bắt): gỡ file khỏi entries + manifest (+ spine +
   ncx cho trang) trước khi đóng EPUB. Ảnh nội dung không chứa từ khóa luôn được
   giữ nguyên.
+
+## Layout đọc thoáng (CSS tự động, mặc định BẬT)
+
+Script nối thêm CSS layout đọc "thoáng" (kiểu Anoseka) vào **cuối mỗi
+stylesheet** của bản xuất ra — đoạn văn cách nhau, không thụt đầu dòng,
+line-height giãn, lề 2 bên mềm — dễ đọc trên máy đọc sách hơn CSS gốc của NXB
+(kiểu "khít").
+
+```css
+body { line-height: 1.4; margin-left: 5pt; margin-right: 5pt; }
+p    { margin: 1em 0; text-indent: 0; }
+h1, h2, h3, h4 { text-indent: 0; line-height: 1.3; }
+```
+
+Quy tắc áp dụng:
+- Nối **sau** toàn bộ CSS publisher → các rule cùng specificity trong CSS gốc
+  (vd `p { text-indent: 20pt }`) bị CSS mới thắng thế (cascade).
+- Rule dựa trên **class** của publisher (`.noindent`, `.section-marking`,
+  `.centerp`...) vẫn hoạt động vì specificity cao hơn selector element.
+- **Idempotent**: chạy đi chạy lại không nối đôi (check marker `reading-layout`).
+
+Tắt CSS này với `--no-relax-css` nếu muốn giữ nguyên bản publisher:
+
+```bash
+.venv/bin/python translate_epub.py a.epub --no-relax-css
+```
+
+### Áp CSS cho file đã dịch sẵn (`--apply-css`)
+
+Đổi layout của EPUB **đã dịch** mà không cần dịch lại (0 token):
+
+```bash
+# mặc định ghi đè lên input
+.venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub" --apply-css
+
+# giữ input, ghi ra file khác
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub" --apply-css --out styled.epub
+```
 
 ## Hệ thống `--text`
 
@@ -199,17 +237,19 @@ Khi đóng EPUB, script tự động (bật mặc định):
 | `--openrouter-delay` | 1.0 | giây giữa 2 request OpenRouter (key trả phí) |
 | `--groq-delay` | 45.0 | giây giữa 2 request Groq (miễn phí, TPM thấp) |
 | `--num-ctx` | 4096 | context window; ≤4096 trên VRAM nhỏ (ollama) |
-| `--no-localize-meta` | - | giữ nguyên nhãn toc.ncx và tiêu đề gốc (không tự dịch metadata) |
-| `--strip-publisher` | *(tắt)* | xóa trang + ảnh NXB: dùng riêng → bật với từ khóa mặc định `copyright,sign,s colophon,credit,logo,banner`; kèm `KW1,KW2` → từ khóa riêng |
-| `--build-glossary` | *(tắt)* | trích tên riêng/thuật ngữ từ các chương đầu → dịch → ghi file glossary `term<TAB>translation` (mặc định stdout, hoặc đường dẫn file). Không dịch EPUB |
+| `--no-localize-meta` | - | giữ nhãn toc.ncx + tiêu đề gốc (không tự dịch metadata) |
+| `--no-relax-css` | - | tắt CSS layout đọc (mặc định: bật, nối `READING_CSS` vào mỗi stylesheet) |
+| `--apply-css` | *(tắt)* | nối CSS layout đọc vào EPUB đã dịch, không dịch lại; mặc định ghi đè input |
+| `--strip-publisher` | *(tắt)* | xóa trang + ảnh NXB: dùng riêng → từ khóa mặc định `copyright, signup, sign-up, colophon, credit, logo, banner`; kèm `KW1,KW2` → từ khóa riêng |
+| `--build-glossary` | *(tắt)* | trích term từ chương đầu → dịch → file glossary `term<TAB>translation` (stdout/file) |
 | `--dry-run` | - | parse + rebuild không dịch |
-| `--self-test` | - | chạy self-check, không cần model/network |
-| `--make-sample en` | - | viết sample EPUB nhỏ để thử |
+| `--self-test` | - | chạy self-check nội bộ, không cần model/network |
+| `--make-sample en` | - | tạo sample EPUB nhỏ để thử |
 
 ## Kiểm tra
 
 ```bash
-.venv/bin/python translate_epub.py --self-test                          # 11 checks nội bộ
+.venv/bin/python translate_epub.py --self-test                          # 13 checks nội bộ
 .venv/bin/python -m unittest discover -s tests                          # test ngoài
 ```
 
@@ -224,6 +264,7 @@ Khi đóng EPUB, script tự động (bật mặc định):
    không chỉ đoạn đầu.
 4. Inline `<i>/<b>/<a>/<ruby>/<span>`... được bảo vệ sentinel `[[tag attr=".."]]...[[/tag]]`
    (giữ nesting + whitelist attr: `a`→href/id/title, `span`→class) → khôi phục HTML.
-5. Ghi EPUB mới, cache từng chương.
+5. Ghi EPUB mới: thay nội dung chương dịch, cập nhật metadata + CSS layout,
+   cache từng chương.
 
 Chi tiết thêm cho contributors: [AGENTS.md](AGENTS.md).

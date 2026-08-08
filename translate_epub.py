@@ -50,6 +50,30 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_OPENROUTER_MODEL = "deepseek/deepseek-v4-flash"
 ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 
+# Reading-comfort CSS appended to every stylesheet of the output EPUB (unless
+# --no-relax-css). Mirrors the Anoseka reader layout the user prefers: block
+# spacing between paragraphs, no first-line indent, relaxed line-height, soft
+# side margins. Appended AFTER the publisher CSS so equal-specificity rules win
+# in cascade; class-based rules (e.g. .section-marking, .noindent) still win.
+READING_CSS_MARKER = "/* ---- reading-layout (anoseka) ---- */"
+READING_CSS = READING_CSS_MARKER + """
+body {
+  line-height: 1.4;
+  margin-left: 5pt;
+  margin-right: 5pt;
+}
+p {
+  margin: 1em 0;
+  text-indent: 0;
+}
+h1, h2, h3, h4 {
+  text-indent: 0;
+  line-height: 1.3;
+  margin-top: 1.2em;
+  margin-bottom: 0.6em;
+}
+"""
+
 
 def load_env(path: str = ENV_PATH) -> None:
     """Load KEY=VALUE lines from .env into os.environ (never overwrite)."""
@@ -242,6 +266,25 @@ def write_epub(book: dict, out_path: str, changed: dict[str, bytes]) -> None:
     with zipfile.ZipFile(out_path) as z:
         if z.testzip() is not None:
             raise RuntimeError("output EPUB corrupted")
+
+
+def apply_reading_css(book: dict) -> int:
+    """Append READING_CSS to every stylesheet in the book so the output reads
+    airier (paragraph gaps, no text-indent, relaxed line-height) like Anoseka.
+
+    Idempotent (marker check), so re-running or applying to an already-relaxed
+    EPUB never double-appends. Returns the number of stylesheets touched.
+    """
+    n = 0
+    for name in list(book["entries"]):
+        if not name.lower().endswith(".css"):
+            continue
+        css = book["entries"][name].decode("utf-8", errors="replace")
+        if READING_CSS_MARKER in css:
+            continue
+        book["entries"][name] = (css.rstrip() + "\n" + READING_CSS).encode("utf-8")
+        n += 1
+    return n
 
 
 def set_epub_lang(book: dict, dst_lang: str) -> None:
@@ -1075,6 +1118,11 @@ def main():
     p.add_argument("--dry-run", action="store_true", help="parse and rebuild EPUB without translating")
     p.add_argument("--self-test", action="store_true", help="run internal checks and exit")
     p.add_argument("--make-sample", choices=["en", "ja"], help="write a small sample EPUB for testing")
+    p.add_argument("--no-relax-css", action="store_true",
+                   help="keep the original publisher CSS untouched (default: append the Anoseka-style reading layout CSS)")
+    p.add_argument("--apply-css", action="store_true",
+                   help="append the reading layout CSS to an existing EPUB and write it out -- no translation. "
+                        "Output defaults to overwriting the input; use --out to keep the input.")
     args = p.parse_args()
 
     if args.model is None:
@@ -1110,6 +1158,13 @@ def main():
         book = read_epub(args.input)
     except (zipfile.BadZipFile, ValueError, ET.ParseError) as e:
         p.error(f"cannot read epub {args.input}: {e}")
+
+    if args.apply_css:
+        n_css = apply_reading_css(book) if not args.no_relax_css else 0
+        out = args.out or args.input
+        write_epub(book, out, {})
+        print(f"Applied reading layout CSS to {n_css} stylesheet(s). Wrote {out}.")
+        return
 
     src = args.src or book.get("lang") or "en"
     dst = args.dst or "vi"
@@ -1165,6 +1220,8 @@ def main():
                 print(f"  [dry] {doc}: {len(blocks)} blocks, {len(build_chunks(blocks, args.chunk_size))} chunks")
             except Exception as e:
                 print(f"  [dry] {doc}: ERROR {e}")
+        if not args.no_relax_css:
+            apply_reading_css(book)
         write_epub(book, out, {})
         print(f"Dry-run OK. Wrote {out} (untranslated, structure preserved).")
         return
@@ -1207,13 +1264,16 @@ def main():
 
     try:
         set_epub_lang(book, dst)
+        if not args.no_relax_css:
+            n_css = apply_reading_css(book)
         if args.localize_meta:
             localize_meta(book, changed, dst)
         strip_kws = tuple(s.strip() for s in args.strip_publisher.split(",") if s.strip())
         stripped = strip_publisher(book, changed, strip_kws)
         write_epub(book, out, changed)
         extra = f", stripped {len(stripped)} publisher pages" if stripped else ""
-        print(f"Wrote {out} ({len(changed)} translated documents){extra}.")
+        css_note = f", relaxed {n_css} stylesheet(s)" if not args.no_relax_css else ""
+        print(f"Wrote {out} ({len(changed)} translated documents){extra}{css_note}.")
     except Exception as e:
         print(f"ERROR writing output EPUB: {e}", file=sys.stderr)
         sys.exit(1)
@@ -1434,6 +1494,14 @@ def run_self_test(args) -> int:
         write_epub(book, out, {})
         with zipfile.ZipFile(out) as z:
             check("out zip valid", z.testzip() is None and z.namelist()[0] == "mimetype")
+
+        # apply_reading_css: appends once (marker) and is idempotent.
+        css_book = {"entries": {"OEBPS/Styles/stylesheet.css": b"p { margin: 0; }"}}
+        n1 = apply_reading_css(css_book)
+        n2 = apply_reading_css(css_book)
+        css = css_book["entries"]["OEBPS/Styles/stylesheet.css"].decode()
+        check("relax css applied once", n1 == 1 and n2 == 0 and READING_CSS_MARKER in css
+              and "margin: 1em 0" in css and "text-indent: 0" in css)
 
     print("SELF-TEST " + ("PASSED" if ok else "FAILED"))
     return 0 if ok else 1

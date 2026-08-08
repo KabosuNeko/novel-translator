@@ -11,7 +11,8 @@ giữ nguyên cấu trúc EPUB và cache từng chương. Generic: không hardco
 - Dep bắt buộc duy nhất: `beautifulsoup4` (xem `requirements.txt`). Mọi HTTP dùng
   thư viện chuẩn `urllib` — KHÔNG thêm requests/httpx/API-client.
 - `.env` chứa secret (không commit; xem `.env.example`). `.venv/`, `__pycache__/`,
-  `*_cache/`, `*.epub` đều trong `.gitignore`.
+  `*_cache/`, `*.epub` đều trong `.gitignore` (ngoại lệ `sample_*.epub` — sample
+  được track).
 - Cache dịch: `<input_stem>_<dst>_cache/<doc_name>.html`, mỗi chương 1 file — đây
   vừa là resume, vừa là nơi QA sửa tay rồi rebuild.
 - Test ngoài script: `tests/test_translate_epub.py` (không nằm trong script để
@@ -76,8 +77,13 @@ Thêm provider MỚI phải: (1) hằng số URL + model default + cập nhật 
   model dịch.
 - Backup thô: nếu cần lưu trước khi QA, copy thư mục `*_cache/` ra chỗ khác —
   script không có lệnh backup đặc biệt.
+- **Cảnh báo cache toc**: cache `toc.xhtml`/`nav.xhtml` được viết từ bản địa hóa
+  metadata. Từ phiên bản giữ `<a href>` trong mục lục, cache toc PHẢI chứa cả
+  anchor (href) lẫn nhãn đã dịch — nếu cache thiếu `<a href>` (file cũ từ code
+  trước), rebuild sẽ ra TOC không bấm được trên máy đọc. Khi sửa, patch cache toc
+  bằng cách khôi phục href từ EPUB nguồn (map theo vị trí), rồi rebuild.
 
-## 4. Song song (`--parallel N`)
+## 5. Song song (`--parallel N`)
 
 - Mặc định 1. Trên provider trả phí có thể nâng (vd 4); free tier Groq giữ 1 vì
   TPM thấp.
@@ -86,10 +92,25 @@ Thêm provider MỚI phải: (1) hằng số URL + model default + cập nhật 
 - Toàn bộ state cloud (key idx, delay) dùng chung qua `_KEY_LOCK` — đừng bỏ lock
   khi thêm state mới.
 
-## 5. Cách dùng (kiểm tra)
+## 6. Layout đọc thoáng (CSS) — `apply_reading_css()`
+
+- Mặc định MỖI EPUB xuất ra được nối thêm `READING_CSS` (Anoseka-style: đoạn văn
+  cách nhau, không thụt đầu dòng, line-height 1.4, lề 2 bên mềm) vào CUỐI mỗi
+  stylesheet (`.css`). User yêu thích kiểu này trên máy đọc — đừng đổi mà không
+  hỏi.
+- Lý do nối SAU (không thay thế): rule cùng specificity đứng sau thắng trong
+  cascade, còn rule theo class của publisher (`.noindent`, `.section-marking`,
+  `.centerp`...) vẫn thắng selector element nên bố cục đặc biệt không vỡ.
+- Idempotent: `READING_CSS_MARKER` đánh dấu file đã relax — chạy lại không nối
+  đôi. `--apply-css` dùng hàm này cho EPUB đã dịch (không dịch lại, mặc định ghi
+  đè input; `--out` để giữ input). Tắt tự động bằng `--no-relax-css`.
+- Khi thay đổi `READING_CSS`, nên tự test qua `--self-test` (check `relax css
+  applied once`) và thử `--apply-css` lên 1 EPUB thật để xác nhận cascade.
+
+## 7. Cách dùng (kiểm tra)
 
 ```bash
-.venv/bin/python translate_epub.py --self-test        # 11 checks, không cần model/network
+.venv/bin/python translate_epub.py --self-test        # 13 checks, không cần model/network
 .venv/bin/python -m unittest discover -s tests        # test ngoài script
 .venv/bin/python translate_epub.py --make-sample en
 .venv/bin/python translate_epub.py sample_en.epub --dry-run --out test.epub
@@ -98,7 +119,7 @@ Thêm provider MỚI phải: (1) hằng số URL + model default + cập nhật 
 Kiểm tra thật với 1 provider: set key trong `.env`, chạy `--text "Hello world"`
 một dòng, xác nhận ra tiếng Việt.
 
-## 6. Lưu ý khi chạy với máy (quan trọng)
+## 8. Lưu ý khi chạy với máy (quan trọng)
 
 - Không dùng `qwen3:4b` (Ollama): bản "Thinking" trả content rỗng.
 - `gemma4:e4b` phải `--num-ctx <= 4096`, `num_batch:64` (script tự set) — VRAM 4GB.
@@ -107,7 +128,7 @@ một dòng, xác nhận ra tiếng Việt.
 - `--chunk-size 16000`/`--max-tokens 24000` chỉ nên dùng kèm v4-flash (output cap
   rất lớn). Giá trị mặc định 8000/12000 an toàn cho mọi model.
 
-## 7. Quy ước viết code
+## 9. Quy ước viết code
 
 - Mọi phần comment nêu rõ "vì sao" (không nêu "làm gì" — code đã tự giải thích).
 - Lỗi mạng: ném `ServerError`/`BackendRequest`/`ModelNotFound` để `translate()`
