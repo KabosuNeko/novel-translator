@@ -1,39 +1,40 @@
 # novel-translator
 
-Dịch tiểu thuyết EPUB (English/Japanese → Vietnamese) bằng AI. Một script Python
-duy nhất, giữ nguyên định dạng EPUB (inline tags, chapters, spine) và cache từng
-chương để dừng/dịch tiếp bất cứ lúc nào.
+Dịch tiểu thuyết EPUB (tiếng Anh / tiếng Nhật / tiếng Trung → tiếng Việt) bằng
+LLM. Một script Python duy nhất, giữ nguyên cấu trúc EPUB (thẻ inline, chương,
+spine) và cache từng chương để có thể dừng và tiếp tục bất cứ lúc nào.
 
-Không hardcode series nào — trỏ vào bất kỳ file `.epub` nào là chạy.
+Không hardcode theo series — trỏ vào bất kỳ file `.epub` nào là chạy được.
 
-## Workflow mặc định (quan trọng)
+## Backend hỗ trợ
 
-Thứ tự thử backend **tự động**:
+| Provider    | Loại      | Ghi chú                                          |
+|-------------|-----------|--------------------------------------------------|
+| `openrouter`| API cloud | Mặc định, ưu tiên cao nhất                       |
+| `groq`      | API cloud | Fallback miễn phí khi OpenRouter lỗi             |
+| `ollama`    | Local     | Chỉ chạy khi chỉ định `--provider ollama`        |
 
-1. **OpenRouter** — main (model trả phí, chất lượng cao, mặc định
-   `deepseek/deepseek-v4-flash` — rẻ + nhanh, 1M ctx)
-2. **Groq** — miễn phí, chỉ làm fallback khi OpenRouter fail (quá quota, lỗi mạng...)
-3. **Ollama** — cục bộ, **KHÔNG bao giờ tự fallback**; chỉ chạy khi bạn chủ động
-   gõ `--provider ollama`
+Thứ tự thử cloud tự động: **openrouter → groq**. Nếu cả hai đều lỗi (hết quota,
+sự cố mạng...), script dừng và thông báo lỗi rõ ràng — không lặng lẽ chuyển sang
+model cục bộ. Các chương đã dịch vẫn được giữ trong cache.
 
-Nếu cả 2 cloud đều chết → script báo rõ và dừng, **không** lặng lẽ chuyển sang
-model cục bộ. Cache giữ chương đã dịch xong.
+Ollama **không bao giờ tự fallback**: chỉ kích hoạt khi bạn chủ động chọn
+`--provider ollama`.
 
 ## Yêu cầu
 
 - Python 3.10+
-- Provider cloud: chỉ cần key API trong `.env` (không cần GPU)
-- Hoặc Ollama cục bộ (`http://localhost:11434`), cài riêng
+- Dùng cloud: chỉ cần API key trong `.env`, không cần GPU
+- Dùng local: Ollama chạy tại `http://localhost:11434`
 
 ## Cài đặt
 
 ```bash
-cd novel-translator
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-### Key API
+### Cấu hình API key
 
 ```bash
 cp .env.example .env
@@ -42,31 +43,32 @@ cp .env.example .env
 Sửa `.env`:
 
 ```dotenv
-# OpenRouter (main) — https://openrouter.ai/settings/keys
+# OpenRouter (chính) — https://openrouter.ai/settings/keys
 OPENROUTER_API_KEY_1=sk-or-...
 
-# Groq (fallback, cũng miễn phí) — https://console.groq.com/keys
+# Groq (fallback, miễn phí) — https://console.groq.com/keys
 GROQ_API_KEY_1=gsk_...
 ```
 
-Mỗi provider ghi được nhiều key (`_2`, `_3`...) cách nhau; hết quota (429) thì
-script tự xoay vòng sang key khác. Có bao nhiêu thì khai báo bấy nhiêu, thiếu
-providers nào cũng chạy — chỉ là mất tầng dự phòng đó.
+Mỗi provider có thể khai báo nhiều key (`_2`, `_3`, ...). Khi gặp lỗi 429
+(hết quota), script tự xoay vòng sang key kế tiếp. Thiếu provider nào cũng chạy
+bình thường — chỉ mất đi tầng dự phòng tương ứng.
 
-## Dùng
+## Sử dụng
+
+Dịch toàn bộ EPUB (EN → VI):
 
 ```bash
-# Dịch cả quyển (EN → VI):
 .venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub"
-
-# Dịch nhanh (chỉ mỗi chương thiếu — cache tự resume):
-# FAQ: cache nằm cạnh file gốc: `My Book/My Book Volume 1_vi_cache/`
 ```
 
-Kết quả: `<tên>_vi.epub` cạnh file gốc. Chạy lại chính lệnh đó để **chỉ dịch
-những chương còn thiếu** từ cache — không lãng phí token.
+Kết quả: `<tên>_vi.epub` nằm cạnh file gốc. Cache nằm trong thư mục
+`My Book/My Book Volume 1_vi_cache/`.
 
-### Ví dụ đầy đủ (dùng khi dịch bộ mới)
+Chạy lại đúng lệnh trên sẽ **chỉ dịch các chương còn thiếu** — các chương đã có
+trong cache được tái sử dụng, không tốn token.
+
+### Ví dụ đầy đủ
 
 ```bash
 .venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub" \
@@ -76,107 +78,112 @@ những chương còn thiếu** từ cache — không lãng phí token.
   --parallel 4 --chunk-size 16000 --max-tokens 24000
 ```
 
-- `--cast` / `--glossary` / `--instructions` là **tùy chọn**: chất lượng dịch
-  tăng nhiều khi có (tên riêng, xưng hô), nhưng không bắt buộc.
-- `--parallel 4` trên bản trả phí: dịch 4 chương đồng thời → khoảng 20–30 phút
-  cho 1 volume thay vì 3–4 giờ. Mỗi chương có file cache riêng nên thread không
-  đụng nhau. Free tier Groq: giữ `--parallel 1` + `--groq-delay`.
-- `--chunk-size 16000`: v4-flash nhét được chunk to hơn mặc định (cũng vẫn an toàn).
+- `--glossary` / `--cast` / `--instructions` là **tùy chọn** nhưng cải thiện đáng
+  kể chất lượng dịch (tên riêng, xưng hô). Xem [File hỗ trợ](#file-hỗ-trợ-glossary--cast--instructions).
+- `--parallel 4`: dịch 4 chương đồng thời, phù hợp provider trả phí. Mỗi chương
+  có file cache riêng nên các thread không xung đột. Với Groq free tier, giữ
+  `--parallel 1` kèm `--groq-delay`.
+- `--chunk-size 16000`: chunk lớn hơn mặc định, an toàn trên v4-flash (output cap
+  rất lớn).
 
 ### Chọn backend
 
 ```bash
-.venv/bin/python translate_epub.py a.epub --provider openrouter   # mặc định; bắt đầu từ OpenRouter
-.venv/bin/python translate_epub.py a.epub --provider groq         # chủ động dùng Groq trước
-.venv/bin/python translate_epub.py a.epub --provider ollama      # chỉ local, không fallback
+.venv/bin/python translate_epub.py a.epub --provider openrouter  # mặc định
+.venv/bin/python translate_epub.py a.epub --provider groq        # ưu tiên Groq
+.venv/bin/python translate_epub.py a.epub --provider ollama      # chỉ local
 ```
 
-## Files nhãn hiệu (glossary / cast / instructions)
+## File hỗ trợ (glossary / cast / instructions)
+
+Mẫu sẵn trong `examples/`: `cast.txt`, `glossary.txt`, `instructions.txt`,
+`qa_review.txt`.
 
 ### glossary — tên riêng, thuật ngữ
 
-Mỗi dòng `tên<TAB>bản dịch`, `#` là comment:
+Mỗi dòng một cặp `tên<TAB>bản dịch`; dòng bắt đầu bằng `#` là comment:
 
 ```text
-# nếu bản dịch = tên gốc: giữ nguyên chính tả
+# Bản dịch trùng tên gốc: giữ nguyên chính tả
 Kazuma	Kazuma
 Turbo Zone	Khu Vực Tăng Tốc
 ```
 
-### Sinh glossary tự động (`--build-glossary`)
+### Tự động sinh glossary (`--build-glossary`)
 
-Lấy tên riêng/thuật ngữ từ ≤3 chương đầu, dịch qua model, ghi sẵn file dạng trên
-(mặc định in ra màn hình, hoặc đường dẫn file). Không dịch EPUB:
+Trích tên riêng / thuật ngữ từ tối đa 3 chương đầu, dịch qua model, rồi xuất ra
+theo định dạng trên. Không dịch EPUB:
 
 ```bash
-# in ra màn hình để xem trước
+# In ra màn hình để xem trước
 .venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub" --build-glossary
 
-# ghi ra file rồi duyệt/sửa tay trước khi dùng với --glossary
+# Ghi ra file để duyệt, sửa tay trước khi dùng với --glossary
 .venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub" \
   --build-glossary "My Book/glossary.txt"
 ```
 
-Model có thể lệch ngôn ngữ hoặc sót term — đây chỉ là **bản nháp để bạn duyệt**,
-không dùng thẳng vào bản dịch.
+Model có thể lệch ngôn ngữ hoặc sót thuật ngữ — kết quả chỉ là **bản nháp cần
+duyệt thủ công**, không dùng trực tiếp cho bản dịch.
 
-### cast — nhân vật + xưng hô (tiếng Việt phụ thuộc nặng cái này)
+### cast — nhân vật và xưng hô
 
-Mỗi dòng `tên<TAB>giới + tuổi + quan hệ + ai gọi ai là gì`:
+Xưng hô là yếu tố quan trọng với tiếng Việt. Mỗi dòng một nhân vật:
+`tên<TAB>giới tính, tuổi, quan hệ, cách gọi giữa các nhân vật`:
 
 ```text
-Kazuma	nam, 20, anh trai cua Aria. Aria goi "anh", anh goi Aria la "em".
-Grandpa Joe	nam, 70, chu quan. Hai dua goi "chu", ong goi "chau".
+Kazuma	nam, 20 tuổi, anh trai của Aria. Aria gọi "anh", Kazuma gọi Aria là "em".
+Grandpa Joe	nam, 70 tuổi, chủ quán. Hai đứa gọi "chú", ông gọi hai đứa là "cháu".
 ```
 
 Xưng hô thay đổi theo giai đoạn — dòng `@chRANGE` chỉ áp dụng cho khoảng chương
-(`N`, `N-M`, `N+`, theo thứ tự spine từ 1):
+nhất định (`N`, `N-M`, `N+`, tính theo thứ tự spine từ 1):
 
 ```text
-@ch1-3	Kazuma va Aria moi gap: may/tao.
-@ch4+	Aria goi Kazuma la "anh".
+@ch1-3	Kazuma và Aria mới gặp: xưng hô mày/tao.
+@ch4+	Aria gọi Kazuma là "anh".
 ```
 
-Mechanic: chỉ dẫn xưng hô của chương được chèn sát từng đoạn hội thoại
-`[HƯỚNG DẪN XƯNG HÔ: ...]` để model nhỏ không bỏ qua, rồi strip khỏi bản dịch.
+Cơ chế: chỉ dẫn xưng hô của chương được chèn sát từng đoạn hội thoại dưới dạng
+`[HƯỚNG DẪN XƯNG HÔ: ...]` để model không bỏ qua, sau đó được loại bỏ khỏi bản
+dịch.
 
-### instructions — `--instructions`
+### instructions — luật dịch riêng cho cả bộ
 
-Luật dịch riêng cho cả bộ (tone, cách gọi POV, qui ước thuật ngữ) — thêm vào
-system prompt mọi chương. Ví dụ: `"Tone: lighthearted. Đừng dịch tên class/item."`
+Nội dung file được nối vào system prompt của mọi chương, dùng cho các quy ước
+toàn cục: giọng văn, cách xưng hô theo POV, quy ước thuật ngữ. Ví dụ:
+`"Tone: lighthearted. Đừng dịch tên class/item."`
 
-Mẫu sẵn: `examples/` (cast.txt, glossary.txt, instructions.txt, qa_review.txt).
+## Quy trình QA
 
-## QA chất lượng dịch (quy trình khuyến nghị)
-
-QA đọc ra từng chương và sửa ghim bằng tay (cache HTML). Sửa xong chạy lại để
-rebuild EPUB — script dùng cache nên **không dịch lại gì**: chỉ cần rebuild.
+Quy trình khuyến nghị: đọc từng chương trong cache (file `.html` theo chương) và
+chỉnh sửa trực tiếp, sau đó chạy lại lệnh để rebuild EPUB. Script dùng cache nên
+**không dịch lại gì** — chỉ rebuild:
 
 ```bash
-.venv/bin/python translate_epub.py "My Book/Volume 1.epub"   # cache đủ → rebuild ~0 phút
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub"  # cache đủ → rebuild gần như tức thì
 ```
 
-Tool cho agent (không phải model dịch): `examples/qa_review.txt` — bước kiểm tra
-cụ thể: tên riêng xuyên suốt, không test tiếng Anh còn sót, không lỗi hệ thống...
+`examples/qa_review.txt` là checklist cho agent QA (không gửi cho model dịch):
+tên riêng nhất quán xuyên suốt, không còn tiếng Anh sót lại, không lỗi hệ thống...
 
-Khi đóng EPUB, script tự động (bật mặc định):
-- **Dịch toàn bộ file**, không chỉ nội dung: nhãn mục lục `toc.ncx` (và `nav.xhtml`
-  EPUB3) cùng tiêu đề `dc:title`/`docTitle` được chuyển sang ngôn ngữ đích (nhãn
-  lấy từ TOC HTML đã dịch, tiêu đề chỉ đổi phần "Volume N" -> "Tập N");
-- **Xóa trang NXB/credit + ảnh NXB**: (*tùy chọn, tắt mặc định*) chạy với
-  `--strip-publisher` (dùng riêng = từ khóa mặc định `copyright,signup,sign-
-  up,colophon,credit,logo,banner`; kèm `KW1,KW2` = từ khóa riêng). Khớp chuỗi con
-  trên tên file — áp dụng cho **cả trang `.xhtml` lẫn ảnh** (logo/banner NXB
-  thường mang tên NXB nên bị bắt): gỡ file khỏi entries + manifest (+ spine +
-  ncx cho trang) trước khi đóng EPUB. Ảnh nội dung không chứa từ khóa luôn được
-  giữ nguyên.
+Khi đóng EPUB, script mặc định thực hiện thêm:
 
-## Layout đọc thoáng (CSS tự động, mặc định BẬT)
+- **Dịch toàn bộ file, không chỉ nội dung**: nhãn mục lục `toc.ncx` (và
+  `nav.xhtml` với EPUB3) cùng tiêu đề `dc:title` / `docTitle` được chuyển sang
+  ngôn ngữ đích. Nhãn lấy từ TOC HTML đã dịch; tiêu đề chỉ đổi phần
+  "Volume N" → "Tập N".
+- **Xóa trang và ảnh NXB** (`--strip-publisher`, mặc định tắt): khớp chuỗi con
+  trên tên file với danh sách từ khóa. Dùng riêng → từ khóa mặc định
+  `copyright, signup, sign-up, colophon, credit, logo, banner`; kèm `KW1,KW2` →
+  dùng từ khóa của bạn. Các file khớp bị gỡ khỏi entries + manifest (+ spine +
+  ncx với trang). Ảnh nội dung không chứa từ khóa luôn được giữ nguyên.
 
-Script nối thêm CSS layout đọc "thoáng" (kiểu Anoseka) vào **cuối mỗi
-stylesheet** của bản xuất ra — đoạn văn cách nhau, không thụt đầu dòng,
-line-height giãn, lề 2 bên mềm — dễ đọc trên máy đọc sách hơn CSS gốc của NXB
-(kiểu "khít").
+## CSS layout đọc thoáng (mặc định bật)
+
+Script nối thêm CSS layout đọc thoáng vào **cuối mỗi stylesheet** của bản xuất
+ra: đoạn văn cách nhau, không thụt đầu dòng, line-height giãn, lề hai bên mềm —
+dễ đọc trên máy đọc sách hơn CSS gốc:
 
 ```css
 body { line-height: 1.4; margin-left: 5pt; margin-right: 5pt; }
@@ -184,87 +191,95 @@ p    { margin: 1em 0; text-indent: 0; }
 h1, h2, h3, h4 { text-indent: 0; line-height: 1.3; }
 ```
 
-Quy tắc áp dụng:
-- Nối **sau** toàn bộ CSS publisher → các rule cùng specificity trong CSS gốc
-  (vd `p { text-indent: 20pt }`) bị CSS mới thắng thế (cascade).
-- Rule dựa trên **class** của publisher (`.noindent`, `.section-marking`,
-  `.centerp`...) vẫn hoạt động vì specificity cao hơn selector element.
-- **Idempotent**: chạy đi chạy lại không nối đôi (check marker `reading-layout`).
+Cách áp dụng:
 
-Tắt CSS này với `--no-relax-css` nếu muốn giữ nguyên bản publisher:
+- Nối **sau** toàn bộ CSS publisher → rule cùng specificity trong CSS gốc (vd
+  `p { text-indent: 20pt }`) bị rule mới thắng thế theo cascade.
+- Rule theo **class** của publisher (`.noindent`, `.section-marking`,
+  `.centerp`...) vẫn hoạt động bình thường vì specificity cao hơn selector
+  element — bố cục đặc biệt không bị vỡ.
+- **Idempotent**: chạy lại không nối đôi (kiểm tra marker đã ghi trong file).
+
+Tắt tính năng này với `--no-relax-css` nếu muốn giữ nguyên CSS publisher:
 
 ```bash
 .venv/bin/python translate_epub.py a.epub --no-relax-css
 ```
 
-### Áp CSS cho file đã dịch sẵn (`--apply-css`)
+### Áp CSS cho EPUB đã dịch (`--apply-css`)
 
-Đổi layout của EPUB **đã dịch** mà không cần dịch lại (0 token):
+Thay đổi layout của EPUB **đã dịch** mà không cần dịch lại (0 token):
 
 ```bash
-# mặc định ghi đè lên input
+# Mặc định ghi đè lên input
 .venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub" --apply-css
 
-# giữ input, ghi ra file khác
+# Giữ input, ghi ra file khác
 .venv/bin/python translate_epub.py "My Book/Volume 1.epub" --apply-css --out styled.epub
 ```
 
-## Hệ thống `--text`
+## Chế độ `--text`
+
+Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 
 ```bash
-.venv/bin/python translate_epub.py --text "Hello world"            # dịch 1 dòng
+.venv/bin/python translate_epub.py --text "Hello world"
 .venv/bin/python translate_epub.py --text "..." --model ...
 ```
 
-## Tất cả tùy chọn
+## Toàn bộ tùy chọn
 
 | Cờ | Mặc định | Ý nghĩa |
 |----|----------|---------|
-| `--provider` | `openrouter` | backend: `ollama`/`groq`/`openrouter` (cloud chain openrouter→groq) |
-| `--model` | theo provider | model: OR `deepseek/deepseek-v4-flash`, Groq `qwen/qwen3.6-27b`, ollama `gemma4:e4b` |
-| `--src` | từ metadata | ngôn ngữ nguồn (`en`, `ja`, ...) |
-| `--dst` | `vi` | ngôn ngữ đích |
-| `--out` | `<stem>_<dst>.epub` | đường dẫn output riêng |
-| `--cache-dir` | `<stem>_<dst>_cache` | thư mục cache chương |
-| `--no-cache` | - | tắt cache |
-| `--parallel` | 1 | dịch ≤ N chapter đồng thời |
-| `--chunk-size` | 8000 | ký tự tối đa mỗi chunk gửi model (16000 an toàn trên v4-flash) |
-| `--max-tokens` | 12000 | giới hạn token phản hồi |
-| `--temperature` | 0.3 | độ sáng tạo |
-| `--glossary` | - | file glossary `term<TAB>translation` |
-| `--cast` | - | file cast/timeline xưng hô |
-| `--instructions` | - | file luật dịch cả bộ |
-| `--openrouter-delay` | 1.0 | giây giữa 2 request OpenRouter (key trả phí) |
-| `--groq-delay` | 45.0 | giây giữa 2 request Groq (miễn phí, TPM thấp) |
-| `--num-ctx` | 4096 | context window; ≤4096 trên VRAM nhỏ (ollama) |
-| `--no-localize-meta` | - | giữ nhãn toc.ncx + tiêu đề gốc (không tự dịch metadata) |
-| `--no-relax-css` | - | tắt CSS layout đọc (mặc định: bật, nối `READING_CSS` vào mỗi stylesheet) |
-| `--apply-css` | *(tắt)* | nối CSS layout đọc vào EPUB đã dịch, không dịch lại; mặc định ghi đè input |
-| `--strip-publisher` | *(tắt)* | xóa trang + ảnh NXB: dùng riêng → từ khóa mặc định `copyright, signup, sign-up, colophon, credit, logo, banner`; kèm `KW1,KW2` → từ khóa riêng |
-| `--build-glossary` | *(tắt)* | trích term từ chương đầu → dịch → file glossary `term<TAB>translation` (stdout/file) |
-| `--dry-run` | - | parse + rebuild không dịch |
-| `--self-test` | - | chạy self-check nội bộ, không cần model/network |
-| `--make-sample en` | - | tạo sample EPUB nhỏ để thử |
+| `--provider` | `openrouter` | Backend: `ollama` / `groq` / `openrouter` (chain cloud: openrouter → groq) |
+| `--model` | theo provider | Model: OR `deepseek/deepseek-v4-flash`, Groq `qwen/qwen3.6-27b`, Ollama `gemma4:e4b` |
+| `--src` | từ metadata | Ngôn ngữ nguồn (`en`, `ja`, ...) |
+| `--dst` | `vi` | Ngôn ngữ đích |
+| `--out` | `<stem>_<dst>.epub` | Đường dẫn output riêng |
+| `--cache-dir` | `<stem>_<dst>_cache` | Thư mục cache chương |
+| `--no-cache` | - | Tắt cache |
+| `--parallel` | 1 | Số chương dịch đồng thời tối đa |
+| `--chunk-size` | 8000 | Ký tự tối đa mỗi chunk gửi model (16000 an toàn trên v4-flash) |
+| `--max-tokens` | 12000 | Giới hạn token phản hồi |
+| `--temperature` | 0.3 | Mức sáng tạo |
+| `--timeout` | 600 | Thời gian chờ mỗi request (giây) |
+| `--retries` | 3 | Số lần thử lại API mỗi chunk |
+| `--glossary` | - | File glossary `term<TAB>translation` |
+| `--cast` | - | File cast / timeline xưng hô |
+| `--instructions` | - | File luật dịch chung cho cả bộ |
+| `--openrouter-delay` | 1.0 | Giãn cách giữa các request OpenRouter (giây) |
+| `--groq-delay` | 45.0 | Giãn cách giữa các request Groq (giây, TPM thấp) |
+| `--num-ctx` | 4096 | Context window; giữ ≤ 4096 khi VRAM nhỏ (Ollama) |
+| `--no-localize-meta` | - | Giữ nhãn toc.ncx + tiêu đề gốc (không dịch metadata) |
+| `--no-relax-css` | - | Tắt CSS layout đọc (mặc định bật) |
+| `--apply-css` | tắt | Nối CSS layout đọc vào EPUB đã dịch, không dịch lại; mặc định ghi đè input |
+| `--strip-publisher` | tắt | Xóa trang + ảnh NXB (xem mô tả ở phần QA) |
+| `--build-glossary` | tắt | Trích thuật ngữ từ chương đầu → dịch → file glossary (stdout/file) |
+| `--dry-run` | - | Parse + rebuild, không dịch |
+| `--self-test` | - | Chạy self-check nội bộ, không cần model/network |
+| `--make-sample en` | - | Tạo sample EPUB nhỏ để thử (`en` / `ja` / `zh`) |
 
 ## Kiểm tra
 
 ```bash
-.venv/bin/python translate_epub.py --self-test                          # 13 checks nội bộ
-.venv/bin/python -m unittest discover -s tests                          # test ngoài
+.venv/bin/python translate_epub.py --self-test   # 13 checks nội bộ
+.venv/bin/python -m unittest discover -s tests   # test ngoài script
 ```
 
 ## Cách hoạt động
 
-1. Giải nén EPUB, đọc `content.opf` (spine) → thứ tự chương.
-2. Parse XHTML, tách block (`p`, `h1`, `div`...) — `div` không lồng block/tag khối
-   cũng được dịch (webnovel export thường dùng div thay p). Gom chunk ≤ `--chunk-size`.
-3. JSON round-trip: `{"blocks":[{id,text}]}` → `{"translations":[{id,text}]}` —
-   `id` giữ model không merge/drop block. Lỗi → fallback dịch từng block prompt thường.
-   Chunk chứa dòng hội thoại nhận thêm chỉ dẫn xưng hô (cast) trước mỗi đoạn "..." —
-   không chỉ đoạn đầu.
-4. Inline `<i>/<b>/<a>/<ruby>/<span>`... được bảo vệ sentinel `[[tag attr=".."]]...[[/tag]]`
-   (giữ nesting + whitelist attr: `a`→href/id/title, `span`→class) → khôi phục HTML.
-5. Ghi EPUB mới: thay nội dung chương dịch, cập nhật metadata + CSS layout,
+1. Giải nén EPUB, đọc `content.opf` (spine) để xác định thứ tự chương.
+2. Parse XHTML, tách block (`p`, `h1`, `div`, ...) — `div` không chứa block/tag
+   khối lồng nhau cũng được dịch (webnovel export thường dùng `div` thay `p`).
+   Gom block thành chunk ≤ `--chunk-size`.
+3. Gửi theo dạng JSON round-trip: `{"blocks":[{id,text}]}` →
+   `{"translations":[{id,text}]}` — `id` giúp model không merge/drop block. Nếu
+   lỗi → fallback dịch từng block bằng prompt thường. Chunk chứa hội thoại nhận
+   chỉ dẫn xưng hô (cast) trước mỗi đoạn hội thoại, không chỉ đoạn đầu.
+4. Inline `<i>/<b>/<a>/<ruby>/<span>`... được bảo vệ bằng sentinel
+   `[[tag attr=".."]]...[[/tag]]` (giữ nesting, whitelist attribute: `a` →
+   href/id/title, `span` → class), sau đó khôi phục về HTML.
+5. Ghi EPUB mới: thay nội dung chương đã dịch, cập nhật metadata + CSS layout,
    cache từng chương.
 
-Chi tiết thêm cho contributors: [AGENTS.md](AGENTS.md).
+Chi tiết cho contributors: [AGENTS.md](AGENTS.md).

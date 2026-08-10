@@ -79,6 +79,16 @@ class TestEpubRoundTrip(unittest.TestCase):
                 self.assertIsNone(z.testzip())
                 self.assertEqual(z.namelist()[0], "mimetype")
 
+    def test_zh_sample_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            samp = os.path.join(tmp, "zh.epub")
+            te.make_sample(samp, "zh")
+            book = te.read_epub(samp)
+            self.assertEqual(len(book["spine"]), 2)
+            chap1 = book["entries"]["OEBPS/chap1.xhtml"].decode("utf-8")
+            self.assertIn("第一章", chap1)
+            self.assertIn("清晨", chap1)
+
 
 class TestCloudChain(unittest.TestCase):
     def test_chain_rotation(self):
@@ -196,6 +206,7 @@ class TestLocalizeTitle(unittest.TestCase):
         self.assertEqual(te.localize_title("My Book Vol. 3"), "My Book Tập 3")
         self.assertEqual(te.localize_title("My Book vol. 3"), "My Book Tập 3")
         self.assertEqual(te.localize_title("小説 第2巻"), "小説 Tập 2")
+        self.assertEqual(te.localize_title("凡人修仙传 第2卷"), "凡人修仙传 Tập 2")
 
     def test_keeps_series_name(self):
         self.assertEqual(te.localize_title("The Pale Woman"), "The Pale Woman")
@@ -210,9 +221,12 @@ class TestNcxLabelText(unittest.TestCase):
     def test_chapter_number_fallback(self):
         en2vi = {"Chapter 1: Leah": "Chương 1: Rhea"}
         self.assertEqual(te._ncx_label_text("Chapter 1: Rhea", en2vi, "vi"), "Chương 1: Rhea")
+        self.assertEqual(te._ncx_label_text("第一章", {}, "vi"), "Chương 1")
+        self.assertEqual(te._ncx_label_text("第 3 章", {}, "vi"), "Chương 3")
 
     def test_fallback_table_and_keep(self):
         self.assertEqual(te._ncx_label_text("Map", {}, "vi"), "Bản đồ")
+        self.assertEqual(te._ncx_label_text("目录", {}, "vi"), "Mục lục")
         self.assertEqual(te._ncx_label_text("Weird Label", {}, "vi"), "Weird Label")
 
 

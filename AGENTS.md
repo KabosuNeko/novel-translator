@@ -1,6 +1,6 @@
 # AGENTS.md — hướng dẫn cho AI agents / contributors
 
-Repo: `novel-translator` — script Python dịch tiểu thuyết EPUB (EN/JA) sang
+Repo: `novel-translator` — script Python dịch tiểu thuyết EPUB (EN/JA/ZH) sang
 tiếng Việt bằng nhiều LLM backends (OpenRouter, Groq, Ollama cục bộ),
 giữ nguyên cấu trúc EPUB và cache từng chương. Generic: không hardcode series.
 

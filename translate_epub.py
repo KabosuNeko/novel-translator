@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # noqa: SIZE_OK — standalone single-responsibility CLI (translate EPUB via
 # cloud/Ollama backends). Kept as one file per AGENTS.md convention.
-"""Batch-translate EPUB novels (English/Japanese -> Vietnamese).
+"""Batch-translate EPUB novels (English/Japanese/Chinese -> Vietnamese).
 
 Reads an EPUB, extracts chapter text, translates it via a cloud backend
 (OpenRouter, Groq) or a local Ollama model, and writes a new EPUB
@@ -15,7 +15,8 @@ Design notes:
   preserves them and they are converted back to real tags afterwards.
 - Each chapter is cached so an interrupted run can resume.
 
-Primary language pairs: English -> Vietnamese, Japanese -> Vietnamese.
+Primary language pairs: English -> Vietnamese, Japanese -> Vietnamese,
+Chinese -> Vietnamese.
 """
 
 from __future__ import annotations
@@ -327,6 +328,20 @@ FALLBACK_VI_LABELS = {
     "Sign-Up": "Trang đăng ký",
     "Sign-up": "Trang đăng ký",
     "Sign up": "Trang đăng ký",
+    # Chinese (simplified/traditional) nav labels, same book-furniture role.
+    "封面": "Bìa",
+    "目录": "Mục lục",
+    "目錄": "Mục lục",
+    "序章": "Mở đầu",
+    "尾声": "Lời kết",
+    "尾聲": "Lời kết",
+    "后记": "Lời bạt",
+    "後記": "Lời bạt",
+    "插图": "Minh hoạ",
+    "插圖": "Minh hoạ",
+    "彩插": "Minh hoạ màu",
+    "版权": "Bản quyền",
+    "版權": "Bản quyền",
 }
 
 
@@ -334,33 +349,61 @@ def localize_title(title: str) -> str:
     """Localize only the volume marker of a book title, keeping the series name.
 
     Genre-agnostic: only handles the universal volume phrasing
-    ("Volume N" / "Vol. N" in EN, "第N巻" in JA -> "Tập N"); everything else is
-    left untouched because a series name must never be rewritten by a rules
-    table.
+    ("Volume N" / "Vol. N" in EN, "第N巻" in JA, "第N卷" in ZH -> "Tập N");
+    everything else is left untouched because a series name must never be
+    rewritten by a rules table.
     """
     t = re.sub(r"\b(?:Volume|Vol\.?)\s+(\d+)\b", r"Tập \1", title, flags=re.IGNORECASE)
-    t = re.sub(r"第\s*(\d+)\s*巻", r"Tập \1", t)
+    t = re.sub(r"第\s*(\d+)\s*[巻卷]", r"Tập \1", t)
     return t
+
+
+# CJK chapter labels use Chinese numerals ("第一章" = chapter 1) which a digit
+# regex cannot map; this converts the numeral between 第 and 章 (1..9999).
+_CN_NUMERALS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+                "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_UNITS = {"十": 10, "百": 100, "千": 1000}
+
+
+def _cn_numeral_to_arabic(s: str) -> str | None:
+    total = 0
+    cur = 0
+    for ch in s:
+        if ch in _CN_NUMERALS:
+            cur = _CN_NUMERALS[ch]
+        elif ch in _CN_UNITS:
+            total += (cur or 1) * _CN_UNITS[ch]
+            cur = 0
+        else:
+            return None
+    return str(total + cur) if s else None
 
 
 def _ncx_label_text(label: str, en2vi: dict, dst: str) -> str:
     """Translate one toc.ncx navLabel.
 
-    Exact match wins, then "Chapter N" is matched by its number against the
-    translated TOC labels (covers EN/NCX label mismatches like the community
-    rename of a character), then the static genre-neutral table. Labels that
-    still can't be translated are kept unchanged rather than invented.
+    Exact match wins, then "Chapter N" / "第N章" (Latin or Chinese numerals)
+    is matched by its number against the translated TOC labels (covers
+    EN/NCX label mismatches like the community rename of a character), then
+    the static genre-neutral table. Labels that still can't be translated
+    are kept unchanged rather than invented.
     """
     if label in en2vi:
         return en2vi[label]
-    m = re.match(r"^Chapter\s+(\d+)", label, re.IGNORECASE)
+    m = re.match(r"^第\s*([零一二三四五六七八九十百千两]+)\s*章", label)
+    if m and _cn_numeral_to_arabic(m.group(1)) is not None:
+        label = "第" + _cn_numeral_to_arabic(m.group(1)) + "章"
+    m = re.match(r"^(?:Chapter|Chương)\s+(\d+)", label, re.IGNORECASE)
+    if not m:
+        m = re.match(r"^第\s*(\d+)\s*章", label)
     if m:
+        num = m.group(1)
         for en, vi in en2vi.items():
             em = re.match(r"^(?:Chapter|Chương)\s+(\d+)", en, re.IGNORECASE)
-            if em and em.group(1) == m.group(1):
+            if em and em.group(1) == num:
                 return vi
         if dst.lower().startswith("vi"):
-            return "Chương " + m.group(1)
+            return "Chương " + num
     if dst.lower().startswith("vi"):
         return FALLBACK_VI_LABELS.get(label, label)
     return label
@@ -1117,7 +1160,7 @@ def main():
                    help="extract proper nouns/terms from the first chapters, translate them, and write a 'term<TAB>translation' glossary to OUT (default: stdout, or a file path). Does not translate the EPUB.")
     p.add_argument("--dry-run", action="store_true", help="parse and rebuild EPUB without translating")
     p.add_argument("--self-test", action="store_true", help="run internal checks and exit")
-    p.add_argument("--make-sample", choices=["en", "ja"], help="write a small sample EPUB for testing")
+    p.add_argument("--make-sample", choices=["en", "ja", "zh"], help="write a small sample EPUB for testing")
     p.add_argument("--no-relax-css", action="store_true",
                    help="keep the original publisher CSS untouched (default: append the Anoseka-style reading layout CSS)")
     p.add_argument("--apply-css", action="store_true",
@@ -1393,6 +1436,11 @@ def make_sample(out_path: str, lang_code: str) -> None:
         chapters = [
             ("第一章", "朝、私は目が覚めた。窓の外には<b>雪</b>が降っていた。それがすべての始まりだった。"),
             ("第二章", "彼女は<i>静かに</i>微笑んだ。「また明日ね」とささやいた。"),
+        ]
+    elif lang_code == "zh":
+        chapters = [
+            ("第一章", "清晨，我睁开了眼睛。窗外正下着<b>雪</b>。这就是一切的开端。"),
+            ("第二章", "她<i>静静地</i>微笑着，低声说道：“明天见。”"),
         ]
     else:
         chapters = [
