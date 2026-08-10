@@ -1177,7 +1177,7 @@ def main():
             args.model = DEFAULT_MODEL
 
     if args.self_test:
-        sys.exit(run_self_test(args))
+        sys.exit(run_self_test())
 
     if args.make_sample:
         out = f"sample_{args.make_sample}.epub"
@@ -1485,7 +1485,7 @@ def make_sample(out_path: str, lang_code: str) -> None:
                    manifest="\n    ".join(manifest_entries), spine="\n    ".join(spine_entries)))
 
 
-def run_self_test(args) -> int:
+def run_self_test() -> int:
     ok = True
 
     def check(name, cond):

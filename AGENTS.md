@@ -116,7 +116,7 @@ Thêm provider MỚI phải: (1) hằng số URL + model default + cập nhật 
 ```
 
 CI trên GitHub Actions (`.github/workflows/ci.yml`) chạy đúng các lệnh trên —
-self-test + unit test + smoke trên Python 3.10/3.12, không cần secret.
+self-test + unit test + smoke trên Python 3.10/3.14, không cần secret.
 
 Kiểm tra thật với 1 provider: set key trong `.env`, chạy `--text "Hello world"`
 một dòng, xác nhận ra tiếng Việt.
