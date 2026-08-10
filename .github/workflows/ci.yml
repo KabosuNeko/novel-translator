@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Self-test (no model/network)
+        run: python translate_epub.py --self-test
+      - name: Unit tests
+        run: python -m unittest discover -s tests
+      - name: Smoke (make-sample + dry-run)
+        run: |
+          python translate_epub.py --make-sample en
+          python translate_epub.py sample_en.epub --dry-run --out test.epub

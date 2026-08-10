@@ -43,13 +43,13 @@ Thêm provider MỚI phải: (1) hằng số URL + model default + cập nhật 
 `translate_text`, (6) thêm `--<name>-delay` + `choices` + model default trong
 `main()`.
 
-### Model mặc định (OpenRouter)
+### Model mặc định
 
-- `DEFAULT_OPENROUTER_MODEL = "deepseek/deepseek-v4-flash"` — paid, 1M ctx, #1
-  open-weights cho translation trên OpenRouter, throughput ~3-4x so với v3.2, rẻ.
-  Note: model này mặc định thinking BẬT — payload trong `_translate_openrouter`
-  phải gửi `"reasoning": {"enabled": False}` để tắt (đã có sẵn).
-- Groq: `qwen/qwen3.6-27b`. Ollama: `gemma4:e4b` (VRAM 4GB).
+- `DEFAULT_OPENROUTER_MODEL = "deepseek/deepseek-v4-flash"`,
+  Groq `qwen/qwen3.6-27b`, Ollama `gemma4:e4b` — các hằng số ở đầu file.
+- Model nào bật thinking theo mặc định thì payload phải gửi
+  `"reasoning": {"enabled": False}` để tắt (đã có sẵn trong
+  `_translate_openrouter`). Lý do: model "Thinking" có thể trả content rỗng.
 - Nếu đổi model: chọn từ list live `GET https://openrouter.ai/api/v1/models`,
   ưu tiên model ctx đủ lớn (>= 120K) và chất lượng dịch tốt.
 
@@ -94,10 +94,9 @@ Thêm provider MỚI phải: (1) hằng số URL + model default + cập nhật 
 
 ## 6. Layout đọc thoáng (CSS) — `apply_reading_css()`
 
-- Mặc định MỖI EPUB xuất ra được nối thêm `READING_CSS` (Anoseka-style: đoạn văn
-  cách nhau, không thụt đầu dòng, line-height 1.4, lề 2 bên mềm) vào CUỐI mỗi
-  stylesheet (`.css`). User yêu thích kiểu này trên máy đọc — đừng đổi mà không
-  hỏi.
+- Mặc định MỖI EPUB xuất ra được nối thêm `READING_CSS` (đoạn văn cách nhau,
+  không thụt đầu dòng, line-height 1.4, lề 2 bên mềm) vào CUỐI mỗi stylesheet
+  (`.css`). Đây là layout mặc định của bản xuất ra — không đổi mà không hỏi.
 - Lý do nối SAU (không thay thế): rule cùng specificity đứng sau thắng trong
   cascade, còn rule theo class của publisher (`.noindent`, `.section-marking`,
   `.centerp`...) vẫn thắng selector element nên bố cục đặc biệt không vỡ.
@@ -116,17 +115,21 @@ Thêm provider MỚI phải: (1) hằng số URL + model default + cập nhật 
 .venv/bin/python translate_epub.py sample_en.epub --dry-run --out test.epub
 ```
 
+CI trên GitHub Actions (`.github/workflows/ci.yml`) chạy đúng các lệnh trên —
+self-test + unit test + smoke trên Python 3.10/3.12, không cần secret.
+
 Kiểm tra thật với 1 provider: set key trong `.env`, chạy `--text "Hello world"`
 một dòng, xác nhận ra tiếng Việt.
 
-## 8. Lưu ý khi chạy với máy (quan trọng)
+## 8. Lưu ý khi chọn model / vận hành
 
-- Không dùng `qwen3:4b` (Ollama): bản "Thinking" trả content rỗng.
-- `gemma4:e4b` phải `--num-ctx <= 4096`, `num_batch:64` (script tự set) — VRAM 4GB.
-- Free tier (Groq) bị giới hạn RPM/TPM/RPD. `--groq-delay` (45s) để pace; key
-  nhân round-robin. Tránh chạy nhiều provider song song cùng key nếu không cần.
-- `--chunk-size 16000`/`--max-tokens 24000` chỉ nên dùng kèm v4-flash (output cap
-  rất lớn). Giá trị mặc định 8000/12000 an toàn cho mọi model.
+- Model bật thinking mặc định (nhất là bản "Thinking" trên VRAM nhỏ) dễ trả
+  content rỗng — luôn kiểm tra bằng `--text` một dòng trước khi chạy cả quyển.
+- VRAM nhỏ: giữ `--num-ctx <= 4096`; script tự set `num_batch` cho Ollama.
+- Cloud free tier bị giới hạn RPM/TPM/RPD: dùng `--<name>-delay` để pace + nhiều
+  key round-robin. Tránh chạy nhiều provider song song cùng một key nếu không cần.
+- `--chunk-size 16000`/`--max-tokens 24000` chỉ nên dùng với model có output cap
+  lớn. Giá trị mặc định 8000/12000 an toàn cho mọi model.
 
 ## 9. Quy ước viết code
 
