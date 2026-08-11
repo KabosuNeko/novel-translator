@@ -1,15 +1,59 @@
-# glossary.txt - [Một Ví Dụ] (Isekai/Game Fantasy)
-# Mỗi dòng: Thuật ngữ gốc/Tên gốc<TAB>Bản dịch tiếng Việt
-# Dùng: .venv/bin/python translate_epub.py truyen.epub --glossary examples/glossary.txt
+# ==============================================================================
+# glossary.txt — BẢNG THUẬT NGỮ & TÊN RIÊNG CHUẨN (mẫu cho một bộ truyện)
+# ==============================================================================
+# Mỗi dòng:  <Tên/Thuật ngữ GỐC><TAB><Bản dịch tiếng Việt>
+#   * TAB thật (không phải dấu cách) — dòng bắt đầu bằng "#" là comment.
+#   * Model BẮT BUỘC dùng đúng bản dịch này ở MỌI lần xuất hiện, không tự đổi.
+# Dùng:  python translate_epub.py truyen.epub --glossary examples/glossary.txt
+# (Để script sinh nháp tự động: --build-glossary rồi duyệt/sửa tay file này.)
 #
+# NGÓN TAY NHANH KHI ĐIỀN:
+#   * Tên riêng (người/địa danh)      -> giữ nguyên roman không dấu:  Kazuma	Kazuma
+#   * Thuật ngữ game quen thuộc        -> giữ tiếng Anh:             Level	Level
+#   * Thuật ngữ có bản dịch cộng đồng  -> dùng ĐÚNG bản dịch đó:      Mountain Cats	Băng Mèo Núi
+#   * Skill/Item                        -> dịch theo ý nghĩa, nhất quán tuyệt đối
+#   * Chỉ 1 dòng cho 1 term — 2 dòng trùng term sẽ làm model lưỡng lự.
+#   * Bản dịch TRÙNG tên gốc = giữ nguyên chính tả (mục đích: khoá tên riêng).
+# ------------------------------------------------------------------------------
+
+# --- Nhân vật (khoá chính tả, chống model tự sửa tên) ---
 Kazuma	Kazuma
 Aria	Aria
 Old Man Hank	Chú Hank
+Lady Seraphine	Tiểu thư Seraphine
+
+# --- Địa danh / Tổ chức ---
 Crimson Guild	Hội Crimson
+Kingdom of Eldoria	Vương quốc Eldoria
+Mountain Cats	Băng Mèo Núi
+
+# --- Hệ thống / giao diện game ---
 Quest	Nhiệm vụ
-Status	Chỉ số
 Level	Cấp độ
+EXP	EXP
+Status	Chỉ số
 Skill	Kỹ năng
+Item	Vật phẩm
+Inventory	Túi đồ
+Boss	Boss
+Guild	Hội
+Player	Người chơi
+NPC	NPC
+
+# --- Kỹ năng / Phép thuật (dịch nhất quán, không đổi qua lại) ---
 Fireball	Quả cầu lửa
+Heal	Hồi máu
+Ice Wall	Vách băng
+Stealth	Ẩn thân
+
+# --- Chủng tộc / Sinh vật ---
 Goblin	Goblin
 Elf	Tiên tộc
+Orc	Orc
+Dragon	Long tộc
+
+# --- Tiền tệ / Đơn vị ---
+Gold	Vàng
+Silver	Bạc
+Copper	Đồng
+

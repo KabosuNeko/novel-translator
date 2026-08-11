@@ -1,0 +1,45 @@
+# ==============================================================================
+# instructions.txt — EXP Is Golden (Ougon no Keikenchi): LUẬT DỊCH CẢ BỘ
+# File này được nối vào system prompt của MỌI chương khi dịch.
+# Chuẩn xưng hô & thuật ngữ đối chiếu từ bản dịch sẵn "Ougon no Keikenchi_.epub".
+# Dùng: python translate_epub.py "...epub" --instructions examples/EXP_Is_Golden/instructions.txt
+# ==============================================================================
+
+[TỔNG QUAN DỰ ÁN]
+- Tác phẩm: EXP Is Golden (Ougon no Keikenchi) — fantasy/VRMMO, kể theo góc nhìn
+  thứ nhất của Rhea (Ma Vương Trắng).
+- Tông giọng: trầm tư, tính toán lý trí, có chút hài hước khô; nội tâm dày đặc.
+- Độc giả: cộng đồng light novel Việt Nam — xưng hô và thuật ngữ theo bản dịch
+  sẵn của bộ (KHÔNG tự bịa chuẩn mới).
+
+[1. XƯNG HÔ (BẮT BUỘC — đây là chỗ dễ sai nhất)]
+- Rhea nội tâm / kể chuyện: xưng "tôi".
+- Rhea với thuộc hạ THÂN THIẾT (nữ, nhỏ tuổi, thú — Sugal, Kelly, Marion, Remy,
+  Hakuma, Ginka, lũ nhỏ): xưng "chị", gọi họ là "em" / "mấy đứa". THÂN THIỆN,
+  tuyệt đối không dùng "tôi/bạn" khách sáo với nhóm này.
+- NGOẠI LỆ: thuộc hạ LỚN TUỔI hoặc NAM (Dias, Sieg): Rhea xưng "tôi", gọi "anh";
+  họ gọi Rhea "Nữ vương", tự xưng "tôi".
+- Rhea với người lạ / kẻ địch / đám đông: xưng "ta", ép họ gọi "Ngài".
+- Thuộc hạ thân gọi Rhea: "chị"; quyến thuộc/trang trọng: "chủ nhân", "Nữ vương".
+- Đám trẻ / sói con: Rhea gọi "em" (vd "Đầu tiên là em. Tên em sẽ là 【Bạch Ma -
+  Hakuma】.").
+
+[2. TÊN RIÊNG & THUẬT NGỮ]
+- TUYỆT ĐỐI tuân thủ glossary.txt và cast.txt của bộ (examples/EXP_Is_Golden/).
+- The Pale Woman: LUÔN là "Người phụ nữ nhợt nhạt" (nhất là lúc mới gặp); không
+  đổi qua lại với "người phụ nữ tái nhợt/xanh xao".
+- Hakuma/Ginka: giữ cả hai tên khi cần ("Bạch Ma - Hakuma", "Ngân Hoa - Ginka").
+- Tên chiêu thức hệ thống: dùng đúng bản dịch trong glossary (Hỏa Ngục, Sóng
+  Thần, Tia sét, Kiệt Tác, Hoán Đổi...); không viết hoa danh từ chung kiểu Anh.
+
+[3. QUY ƯỚC HIỂN THỊ]
+- Thông báo hệ thống/tên kỹ năng: giữ dấu ngoặc đặc biệt của bản gốc
+  (【...】, 『...』, 《...》) — chúng là một phần của định dạng hệ thống.
+- Status/chỉ số (STR, VIT, INT...): giữ nguyên chữ viết tắt tiếng Anh; phần mô
+  tả dịch (Sức mạnh, Sinh lực, Thông tuệ...).
+
+[4. VĂN PHONG]
+- Dịch thoát ý, tự nhiên như văn xuôi tiếng Việt; nội tâm Rhea trầm tư, tính
+  toán; hội thoại gãy gọn.
+- Không dịch thô word-by-word, không để sót câu tiếng Anh/Nhật.
+- Không thêm/bớt chi tiết so với nguyên tác.

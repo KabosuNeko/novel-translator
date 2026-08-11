@@ -3,10 +3,10 @@
 # cloud/Ollama backends). Kept as one file per AGENTS.md convention.
 """Batch-translate EPUB novels (English/Japanese/Chinese -> Vietnamese).
 
-Reads an EPUB, extracts chapter text, translates it via a cloud backend
-(OpenRouter, Groq) or a local Ollama model, and writes a new EPUB
-preserving the original structure: images, CSS, fonts and inline text
-formatting (italic/bold/underline/sup/sub) are kept.
+Reads an EPUB, extracts chapter text, translates it via OpenRouter
+(or a local Ollama model), and writes a new EPUB preserving the original
+structure: images, CSS, fonts and inline text formatting
+(italic/bold/underline/sup/sub) are kept.
 
 Design notes:
 - Chunks of consecutive paragraphs are sent as a JSON array and the model
@@ -38,17 +38,26 @@ from bs4 import BeautifulSoup
 
 DEFAULT_MODEL = "gemma4:e4b"
 DEFAULT_PROVIDER = "openrouter"
-# Cloud failover priority. `translate()` tries the requested provider first,
-# then the rest in this order. Ollama is never an automatic fallback.
-CLOUD_ORDER = ["openrouter", "groq"]
+# OpenRouter is the only cloud backend. Ollama is never an automatic
+# fallback — it runs only when provider=='ollama' is requested.
 OLLAMA_URL = "http://localhost:11434"
 CHAT_URL = OLLAMA_URL + "/api/chat"
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_GROQ_MODEL = "qwen/qwen3.6-27b"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-# Paid deepseek v4-flash: 1M ctx, #1 for translation on OpenRouter rankings,
-# ~3-4x throughput vs v3.2, cheaper; reasoning disabled in _translate_openrouter.
-DEFAULT_OPENROUTER_MODEL = "deepseek/deepseek-v4-flash"
+# deepseek v4-flash 0731: re-post-trained official build (31/07), 1M ctx,
+# output cap 384K. "0731" beats the bare alias which tracks the older preview;
+# reasoning is disabled in the payload (thinking burns the JSON answer budget).
+DEFAULT_OPENROUTER_MODEL = "deepseek/deepseek-v4-flash-0731"
+# OpenRouter endpoint-provider lock: only this provider is used and endpoint
+# fallback is forbidden, so a mid-run provider swap can never change
+# context/quality. Default "CoreWeave" (99.9% uptime, low latency, ~half the
+# price of Wafer Fast); DeepSeek official is the only one guaranteed to run
+# the 0731 build. Override via --or-provider, disable via --no-or-lock.
+OPENROUTER_PROVIDER = "CoreWeave"
+OPENROUTER_LOCK = {"provider": OPENROUTER_PROVIDER, "enabled": True}
+# Extra sampling params for OpenRouter requests (chosen setup: temperature 0.38
+# is the CLI default; these keep output consistent for long translation runs).
+OPENROUTER_SAMPLE_PARAMS = {"top_p": 0.88, "frequency_penalty": 0.05,
+                            "presence_penalty": 0.0}
 ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 
 # Reading-comfort CSS appended to every stylesheet of the output EPUB (unless
@@ -112,34 +121,12 @@ def _collect_env_keys(prefix: str) -> list:
     return [val for _name, val in entries]
 
 
-GROQ_KEYS = _collect_env_keys("GROQ_API_KEY")
-_GROQ_KEY_IDX = 0
-
 OPENROUTER_KEYS = _collect_env_keys("OPENROUTER_API_KEY")
 _OPENROUTER_KEY_IDX = 0
 
 # --parallel translates chapters in threads; key selection/rotation is shared
 # global state, so it must be atomic to avoid two threads using the same key.
 _KEY_LOCK = threading.Lock()
-
-
-def _groq_key() -> str:
-    global _GROQ_KEY_IDX
-    with _KEY_LOCK:
-        if not GROQ_KEYS:
-            raise RuntimeError(
-                "GROQ_API_KEY is not set. Add it to .env as GROQ_API_KEY=... "
-                "(get one at https://console.groq.com)"
-            )
-        if _GROQ_KEY_IDX >= len(GROQ_KEYS):
-            _GROQ_KEY_IDX = 0
-        return GROQ_KEYS[_GROQ_KEY_IDX]
-
-
-def _rotate_groq_key() -> None:
-    global _GROQ_KEY_IDX
-    with _KEY_LOCK:
-        _GROQ_KEY_IDX += 1
 
 
 def _openrouter_key() -> str:
@@ -664,15 +651,101 @@ def sanitize_inner(html_str: str):
     return list(soup.contents)
 
 
-def build_chunks(blocks: list, max_chars: int) -> list[list]:
-    chunks, cur, cur_len = [], [], 0
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+
+
+def _count_words(text: str) -> int:
+    """Approximate word count for chunk limits: whitespace-separated non-CJK
+    tokens plus each CJK character counts as one word (CJK text has no
+    spaces, so split() alone would undercount a whole sentence as a word)."""
+    return sum(1 for tok in text.split() if not _CJK_RE.search(tok)) \
+        + len(_CJK_RE.findall(text))
+
+
+def _split_block(block, soup, max_chars: int, max_words: int) -> list:
+    """Split one oversized block into same-tag parts spliced into the soup.
+
+    Cuts only between children, or between words inside a bare text node, so
+    inline tags are never torn apart; each part becomes its own chunk below.
+    """
+    parts = []
+    cur = soup.new_tag(block.name)
+    cur.attrs = dict(block.attrs)
+    cur_len = cur_w = 0
+    for child in list(block.children):
+        if isinstance(child, str):
+            text = child
+            while text:
+                words = text.split(" ")
+                limit_w = max_words - cur_w if (max_words and cur_w) else (max_words or 10 ** 9)
+                limit_c = max_chars - cur_len
+                if len(words) == 1 and _count_words(words[0]) > limit_w:
+                    # Whitespace-free text (CJK) splits(" ") into one giant
+                    # "word"; cut it by characters instead.
+                    n_cut = max(1, min(limit_w, limit_c))
+                    cur.append(words[0][:n_cut])
+                    cur_len += n_cut
+                    cur_w += n_cut
+                    text = words[0][n_cut:]
+                else:
+                    take, acc_w, acc_c = 1, _count_words(words[0]), len(words[0])
+                    while take < len(words) and acc_w + _count_words(words[take]) <= limit_w \
+                            and acc_c + 1 + len(words[take]) <= limit_c:
+                        acc_w += _count_words(words[take])
+                        acc_c += 1 + len(words[take])
+                        take += 1
+                    cur.append(" ".join(words[:take]))
+                    cur_len += acc_c + 1
+                    cur_w += acc_w
+                    text = " ".join(words[take:])
+                if not text:
+                    break
+                parts.append(cur)
+                cur = soup.new_tag(block.name)
+                cur.attrs = dict(block.attrs)
+                cur_len = cur_w = 0
+        else:
+            child_len = len(child.get_text(" ", strip=False))
+            child_w = _count_words(child.get_text(" ", strip=False))
+            if cur_len and (cur_len + child_len > max_chars
+                            or (max_words and cur_w + child_w > max_words)):
+                parts.append(cur)
+                cur = soup.new_tag(block.name)
+                cur.attrs = dict(block.attrs)
+                cur_len = cur_w = 0
+            cur.append(child)
+            cur_len += child_len
+            cur_w += child_w
+    parts.append(cur)
+    block.insert_after(*parts)
+    block.decompose()
+    return parts
+
+
+def build_chunks(blocks: list, max_chars: int, max_words: int = 0,
+                 soup=None) -> list[list]:
+    """Group blocks into chunks bounded by max_chars and (if >0) max_words.
+
+    Both limits apply; a chunk closes when adding the next block would exceed
+    either. A single block already above a limit is split into same-tag parts
+    (needs `soup`) so no request ever exceeds them, even for one huge
+    paragraph. Keeping requests bounded by source words (default 2500 via
+    --chunk-words) matters for CJK sources, where 8000 chars is ~8000 words.
+    """
+    chunks, cur, cur_len, cur_words = [], [], 0, 0
     for b in blocks:
         n = len(b.get_text(" ", strip=False))
-        if cur and cur_len + n > max_chars:
+        w = _count_words(b.get_text(" ", strip=False))
+        if not cur and (n > max_chars or (max_words and w > max_words)) and soup is not None:
+            for part in _split_block(b, soup, max_chars, max_words):
+                chunks.append([part])
+            continue
+        if cur and (cur_len + n > max_chars or (max_words and cur_words + w > max_words)):
             chunks.append(cur)
-            cur, cur_len = [], 0
+            cur, cur_len, cur_words = [], 0, 0
         cur.append(b)
         cur_len += n
+        cur_words += w
     if cur:
         chunks.append(cur)
     return chunks
@@ -691,53 +764,31 @@ class BackendRequest(RuntimeError):
 
 
 def _cloud_chain(provider: str, delays: dict) -> list[tuple[str, float]]:
-    """Order of cloud providers to try for a requested provider.
+    """Cloud providers to try for a requested provider (openrouter only).
 
-    Tries the requested provider first, then the remaining cloud providers in
-    CLOUD_ORDER priority. `delays` maps provider name to its pacing delay.
+    OpenRouter is the only cloud backend; Ollama is handled by the caller.
+    `delays` maps provider name to its pacing delay.
     """
-    order = CLOUD_ORDER
-    if provider in CLOUD_ORDER:
-        start = CLOUD_ORDER.index(provider)
-        order = CLOUD_ORDER[start:] + CLOUD_ORDER[:start]
-    return [(p, delays.get(p, 0.0)) for p in order]
+    return [("openrouter", delays.get("openrouter", 0.0))]
 
 
 def translate(model: str, system: str, user: str, temperature: float, max_tokens: int,
               timeout: int, json_mode: bool = False, num_ctx: int = 4096,
-              provider: str = DEFAULT_PROVIDER, groq_delay: float = 0.0,
+              provider: str = DEFAULT_PROVIDER,
               openrouter_delay: float = 0.0) -> str:
-    """Translate a single prompt, failing over between cloud backends.
+    """Translate a single prompt via OpenRouter, or locally with Ollama.
 
-    Cloud providers are tried as a chain in priority order: openrouter ->
-    groq. `provider` picks which cloud to try FIRST (default
-    openrouter); the rest are fallbacks only. The local Ollama model is NEVER an
-    automatic fallback — it runs only when provider=='ollama' is requested.
+    The local Ollama model is NEVER an automatic fallback — it runs only when
+    provider=='ollama' is requested. OpenRouter is the only cloud backend.
     """
     if provider == "ollama":
         return _translate_ollama(model=model, system=system, user=user,
                                  temperature=temperature, max_tokens=max_tokens,
                                  timeout=timeout, json_mode=json_mode, num_ctx=num_ctx)
-
-    chain = _cloud_chain(provider, {"openrouter": openrouter_delay,
-                                    "groq": groq_delay})
-    last_err = None
-    for p, delay in chain:
-        try:
-            if p == "openrouter":
-                return _translate_openrouter(model=model, system=system, user=user,
-                                             temperature=temperature, max_tokens=max_tokens,
-                                             timeout=timeout, json_mode=json_mode, delay=delay)
-            return _translate_groq(model=model, system=system, user=user,
-                                   temperature=temperature, max_tokens=max_tokens,
-                                   timeout=timeout, json_mode=json_mode, delay=delay)
-        except (BackendRequest, ServerError, urllib.error.URLError) as e:
-            last_err = e
-            sys.stderr.write(f"  [warn] {p} failed ({e}); trying next cloud provider\n")
-    raise BackendRequest(
-        f"All cloud providers failed: {', '.join(c[0] for c in chain)} "
-        f"(last: {last_err}). Use --provider ollama to run locally."
-    ) from last_err
+    return _translate_openrouter(model=model, system=system, user=user,
+                                 temperature=temperature, max_tokens=max_tokens,
+                                 timeout=timeout, json_mode=json_mode,
+                                 delay=openrouter_delay)
 
 
 def _translate_ollama(model: str, system: str, user: str, temperature: float, max_tokens: int,
@@ -788,76 +839,32 @@ def _translate_ollama(model: str, system: str, user: str, temperature: float, ma
         raise ServerError(str(e)) from e
 
 
-def _translate_groq(model: str, system: str, user: str, temperature: float,
-                    max_tokens: int, timeout: int, json_mode: bool = False,
-                    delay: float = 0.0) -> str:
-    """Call the Groq API (OpenAI-compatible chat/completions), pacing requests.
-
-    Free tier is rate limited per token-per-minute (TPM) in addition to RPM,
-    so we sleep `delay` before each call to stay under both. On 429 we wait and
-    retry (TPM resets every 60s) rather than degrading to the local model.
-    """
-    last_err = None
-    nkeys = max(1, len(GROQ_KEYS))
-    for _ in range(3):
-        for _ in range(nkeys):
-            if delay:
-                time.sleep(delay)
-            key = _groq_key()
-            _rotate_groq_key()
-            payload = {
-                "model": model,
-                "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": user}],
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-            }
-            if json_mode:
-                payload["response_format"] = {"type": "json_object"}
-            # Groq blocks urllib's default UA; send a browser-ish one.
-            # qwen/gpt-oss are reasoning models; suppress the "<thinking>"
-            # blocks so they don't leak into translated output. qwen accepts
-            # "none"; gpt-oss only accepts low/medium/high.
-            if model.startswith("openai/"):
-                payload["reasoning_effort"] = "low"
-            else:
-                payload["reasoning_effort"] = "none"
-            req = urllib.request.Request(
-                GROQ_URL,
-                data=json.dumps(payload).encode(),
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": "Bearer " + key,
-                    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Mozilla/5.0",
-                },
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    data = json.loads(resp.read().decode())
-                return data["choices"][0]["message"]["content"]
-            except urllib.error.HTTPError as e:
-                body = e.read().decode(errors="replace")
-                try:
-                    err_msg = json.loads(body).get("error", {}).get("message", "")
-                except Exception:
-                    err_msg = ""
-                if e.code == 429:
-                    last_err = BackendRequest(f"Groq rate limit (429): {err_msg[:200]}")
-                    # A "per day" (TPD) quota is not going to reset by waiting a
-                    # minute; stop now so the caller reports it and we can rerun
-                    # tomorrow (cache keeps finished sections). A "per minute"
-                    # (TPM) window resets every 60s, so wait and retry instead.
-                    if "per day" in err_msg:
-                        raise BackendRequest(last_err.args[0] + " (TPD quota exhausted today)")
-                    time.sleep(60)
-                    continue
-                if e.code in (500, 502, 503):
-                    raise BackendRequest(f"Groq backend error ({e.code}): {err_msg[:200]}")
-                raise RuntimeError(f"Groq HTTP {e.code}: {err_msg or body[:300]}") from e
-            except urllib.error.URLError as e:
-                raise ServerError(str(e)) from e
-        time.sleep(5)
-    raise last_err if last_err is not None else BackendRequest("Groq: all keys failed")
+def _openrouter_payload(model: str, system: str, user: str, temperature: float,
+                        max_tokens: int, json_mode: bool) -> dict:
+    """Build the OpenRouter request body (extracted so tests can pin it)."""
+    payload = {
+        "model": model,
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": user}],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        # Hybrid reasoning models (deepseek v3.x, etc.) default to
+        # non-thinking on OpenRouter, but pin it off explicitly so a
+        # provider override can never burn the output budget on
+        # thinking tokens (which would truncate the JSON answer).
+        "reasoning": {"enabled": False},
+    }
+    payload.update(OPENROUTER_SAMPLE_PARAMS)
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    if OPENROUTER_LOCK["enabled"]:
+        payload["provider"] = {"order": [OPENROUTER_LOCK["provider"]],
+                               "allow_fallbacks": False}
+    # OpenAI-prefixed reasoning models wrap output in <thinking> blocks
+    # unless told otherwise; other models may reject reasoning_effort.
+    if model.startswith("openai/"):
+        payload["reasoning_effort"] = "low"
+    return payload
 
 
 def _translate_openrouter(model: str, system: str, user: str, temperature: float,
@@ -878,24 +885,8 @@ def _translate_openrouter(model: str, system: str, user: str, temperature: float
                 time.sleep(delay)
             key = _openrouter_key()
             _rotate_openrouter_key()
-            payload = {
-                "model": model,
-                "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": user}],
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-                # Hybrid reasoning models (deepseek v3.x, etc.) default to
-                # non-thinking on OpenRouter, but pin it off explicitly so a
-                # provider override can never burn the output budget on
-                # thinking tokens (which would truncate the JSON answer).
-                "reasoning": {"enabled": False},
-            }
-            if json_mode:
-                payload["response_format"] = {"type": "json_object"}
-            # OpenAI-prefixed reasoning models wrap output in <thinking> blocks
-            # unless told otherwise; other models may reject reasoning_effort.
-            if model.startswith("openai/"):
-                payload["reasoning_effort"] = "low"
+            payload = _openrouter_payload(model, system, user, temperature,
+                                          max_tokens, json_mode)
             req = urllib.request.Request(
                 OPENROUTER_URL,
                 data=json.dumps(payload).encode(),
@@ -981,7 +972,7 @@ def system_prompt(src: str, dst: str, glossary: str, cast: str, json_mode: bool,
     return base
 
 
-def translate_chunk(model, system, fallback_system, sources, temperature, max_tokens, timeout, retries, num_ctx, provider="ollama", groq_delay=0.0, openrouter_delay=0.0):
+def translate_chunk(model, system, fallback_system, sources, temperature, max_tokens, timeout, retries, num_ctx, provider="ollama", openrouter_delay=0.0):
     """Translate a list of source strings; returns the same-length list.
 
     Uses a JSON round-trip so block boundaries survive. Falls back to
@@ -996,7 +987,7 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
             resp = translate(model=model, system=system, user=user,
                              temperature=temperature, max_tokens=max_tokens,
                              timeout=timeout, json_mode=True, num_ctx=num_ctx,
-                             provider=provider, groq_delay=groq_delay,
+                             provider=provider,
                              openrouter_delay=openrouter_delay)
             # Some models (e.g. deepseek-v3.2) wrap JSON answers in a ```json
             # code fence; strip it or json.loads fails at the first backtick.
@@ -1022,7 +1013,7 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
             resp = translate(model=model, system=fallback_system, user=s,
                              temperature=temperature, max_tokens=max_tokens,
                              timeout=timeout, num_ctx=num_ctx, provider=provider,
-                             groq_delay=groq_delay, openrouter_delay=openrouter_delay).strip()
+                             openrouter_delay=openrouter_delay).strip()
             if resp.startswith("```"):
                 resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
             out.append(resp)
@@ -1089,7 +1080,7 @@ def translate_document(book, doc_name, args, glossary_text, cast_text, cast_hint
 
     system = system_prompt(args.src, args.dst, glossary_text, cast_text, json_mode=True, instructions=instructions_text)
     fallback_system = system_prompt(args.src, args.dst, glossary_text, cast_text, json_mode=False, instructions=instructions_text)
-    for chunk in build_chunks(blocks, args.chunk_size):
+    for chunk in build_chunks(blocks, args.chunk_size, getattr(args, "chunk_words", 0), soup):
         sources = []
         for b in chunk:
             text, _ok = protect_inline("".join(str(c) for c in b.contents))
@@ -1102,7 +1093,6 @@ def translate_document(book, doc_name, args, glossary_text, cast_text, cast_hint
             args.model, system, fallback_system, sources, args.temperature,
             args.max_tokens, args.timeout, args.retries, args.num_ctx,
             getattr(args, "provider", "ollama"),
-            getattr(args, "groq_delay", 0.0),
             getattr(args, "openrouter_delay", 0.0),
         )
         for block, translated in zip(chunk, translations):
@@ -1124,17 +1114,63 @@ def translate_document(book, doc_name, args, glossary_text, cast_text, cast_hint
     return new_html
 
 
+# Per-chapter QA reviewer prompt: runs right after a chapter is translated, so
+# errors are caught while the source is still in context, not after the whole
+# volume. Kept in Vietnamese to match the translation workflow's QA language.
+QA_SYSTEM_PROMPT = (
+    "Bạn là chuyên gia QA/QC biên tập tiểu thuyết dịch. Người dùng gửi cặp "
+    "SOURCE (ngôn ngữ gốc) và DST (bản dịch tiếng Việt) của MỘT CHƯƠNG. "
+    "Kiểm tra kỹ bản dịch và liệt kê mọi lỗi tìm thấy, mỗi lỗi một dòng theo "
+    "định dạng:\n"
+    "- [NẶNG|NHẸ] <loại lỗi>: <câu gốc | câu dịch> - <mô tả ngắn>\n\n"
+    "Quét theo thứ tự ưu tiên:\n"
+    "1. Lệnh/đoạn prompt lọt vào bản dịch (vd \"[HƯỚNG DẪN XƯNG HÔ...]\", "
+    "\"Dưới đây là bản dịch...\")\n"
+    "2. Câu chữ gốc còn sót chưa dịch\n"
+    "3. Tên riêng/thuật ngữ sai hoặc không nhất quán với GLOSSARY (nếu có)\n"
+    "4. Xưng hô sai với CAST (nếu có): POV phải xưng \"tôi/ta\", vai vế gọi đúng\n"
+    "5. Hallucination: chi tiết không có trong SOURCE\n"
+    "6. Sai nghĩa rõ ràng so với SOURCE\n"
+    "7. Văn phong dịch máy: word-by-word, câu bị động rườm rà\n\n"
+    "Nếu không có lỗi, chỉ trả về đúng dòng: KHÔNG CÓ LỖI\n"
+    "KHÔNG sửa lại bản dịch, KHÔNG giải thích thêm, chỉ báo cáo."
+)
+
+
+def qa_review_document(src_text: str, dst_text: str, glossary: str, cast: str,
+                       instructions: str, model: str, temperature: float,
+                       max_tokens: int, timeout: int, num_ctx: int,
+                       provider: str, openrouter_delay: float = 0.0) -> str:
+    """Ask the running LLM to QA-review one freshly translated chapter.
+
+    Uses the same backend/model as the translation so the reviewer sees the
+    chapter with the same context; temperature is lowered for stable verdicts.
+    Long chapters are capped so one review stays in a single request.
+    """
+    def cap(text: str) -> str:
+        return text if len(text) <= 50000 else text[:50000] + "\n...(truncated)"
+
+    user = "SOURCE:\n" + cap(src_text) + "\n\nDST (bản dịch):\n" + cap(dst_text)
+    if glossary:
+        user += "\n\nGLOSSARY:\n" + glossary
+    if cast:
+        user += "\n\nCAST:\n" + cast
+    if instructions:
+        user += "\n\nINSTRUCTIONS:\n" + instructions
+    return translate(model, QA_SYSTEM_PROMPT, user, 0.1, min(max_tokens, 8000),
+                     timeout, json_mode=False, num_ctx=num_ctx,
+                     provider=provider, openrouter_delay=openrouter_delay)
+
+
 def main():
     p = argparse.ArgumentParser(description="Translate an EPUB novel with a local Ollama model.")
     p.add_argument("input", nargs="?", help="input .epub file")
     p.add_argument("--text", help="translate a single string to stdout and exit")
     p.add_argument("--src", default=None, help="source language code (default: from EPUB metadata, or 'en')")
     p.add_argument("--dst", default="vi", help="target language code (default: vi)")
-    p.add_argument("--model", default=None, help=f"model name (default: {DEFAULT_GROQ_MODEL} for groq, {DEFAULT_OPENROUTER_MODEL} for openrouter, {DEFAULT_MODEL} for ollama)")
-    p.add_argument("--provider", default=DEFAULT_PROVIDER, choices=["ollama", "groq", "openrouter"],
-                   help=f"backend: openrouter (default, key from .env), groq (OpenAI-compatible), or ollama (local)")
-    p.add_argument("--groq-delay", type=float, default=45.0,
-                   help="seconds to pace Groq requests (default: 45.0; with key round-robin each org stays under TPM 8000/min)")
+    p.add_argument("--model", default=None, help=f"model name (default: {DEFAULT_OPENROUTER_MODEL} for openrouter, {DEFAULT_MODEL} for ollama)")
+    p.add_argument("--provider", default=DEFAULT_PROVIDER, choices=["ollama", "openrouter"],
+                   help="backend: openrouter (default, key from .env) or ollama (local)")
     p.add_argument("--openrouter-delay", type=float, default=1,
                    help="seconds to pace OpenRouter requests (default: 1.0; paid keys have no daily cap)")
     p.add_argument("--glossary", default=None, help="glossary file: lines 'term<TAB>translation', '#' comments")
@@ -1143,10 +1179,18 @@ def main():
     p.add_argument("--out", default=None, help="output EPUB path (default: <input_stem>_<dst>.epub)")
     p.add_argument("--parallel", type=int, default=1,
                    help="translate at most N chapters concurrently (default: 1; each chapter has its own cache file so threads never collide)")
-    p.add_argument("--chunk-size", type=int, default=8000, help="max chars per translation chunk (8000 keeps the Vietnamese output under max-tokens so JSON never gets truncated; 16000 is safe on v4-flash whose output cap is 393K tokens; 12000+ on v3.2 causes per-block fallback)")
-    p.add_argument("--temperature", type=float, default=0.3)
+    p.add_argument("--chunk-size", type=int, default=16000, help="max chars per translation chunk (hard ceiling; the effective limit is --chunk-words, which bounds source words per request)")
+    p.add_argument("--chunk-words", type=int, default=2500,
+                   help="max source words per translation chunk (default: 2500 = the 1500-2500 word sweet spot; CJK chars count as words; 0 disables and falls back to --chunk-size only)")
+    p.add_argument("--temperature", type=float, default=0.38)
     p.add_argument("--max-tokens", type=int, default=12000)
     p.add_argument("--timeout", type=float, default=600, help="request timeout in seconds")
+    p.add_argument("--or-provider", default=OPENROUTER_PROVIDER,
+                   help=f"lock OpenRouter to this endpoint provider (default: %(default)s); use --no-or-lock to let OpenRouter route freely")
+    p.add_argument("--no-or-lock", action="store_true",
+                   help="disable the OpenRouter endpoint-provider lock (allow fallback between hosts)")
+    p.add_argument("--no-qa-chapter", action="store_false", dest="qa_chapter", default=True,
+                   help="skip the per-chapter LLM QA review (default: after each translated chapter, the same model reviews the fresh cache file and writes <doc>.qa.md next to it)")
     p.add_argument("--cache-dir", default=None, help="cache directory (default: <input_stem>_cache)")
     p.add_argument("--no-cache", action="store_true", help="disable chapter cache/resume")
     p.add_argument("--retries", type=int, default=3, help="API retries per chunk")
@@ -1169,12 +1213,15 @@ def main():
     args = p.parse_args()
 
     if args.model is None:
-        if args.provider == "groq":
-            args.model = DEFAULT_GROQ_MODEL
-        elif args.provider == "openrouter":
+        if args.provider == "openrouter":
             args.model = DEFAULT_OPENROUTER_MODEL
         else:
             args.model = DEFAULT_MODEL
+
+    # The provider lock is a fixed config set once before any thread starts;
+    # worker threads only read this dict, so no _KEY_LOCK is needed here.
+    OPENROUTER_LOCK["provider"] = args.or_provider
+    OPENROUTER_LOCK["enabled"] = not args.no_or_lock
 
     if args.self_test:
         sys.exit(run_self_test())
@@ -1260,7 +1307,7 @@ def main():
             try:
                 soup = BeautifulSoup(book["entries"][doc].decode("utf-8", errors="replace"), "html.parser")
                 blocks = list(iter_blocks(soup))
-                print(f"  [dry] {doc}: {len(blocks)} blocks, {len(build_chunks(blocks, args.chunk_size))} chunks")
+                print(f"  [dry] {doc}: {len(blocks)} blocks, {len(build_chunks(blocks, args.chunk_size, args.chunk_words, soup))} chunks")
             except Exception as e:
                 print(f"  [dry] {doc}: ERROR {e}")
         if not args.no_relax_css:
@@ -1284,6 +1331,26 @@ def main():
             with print_lock:
                 print(f"  [{i}/{total}] {doc}: FAILED ({e})", file=sys.stderr)
             return doc, None
+        # QA is best-effort: a review failure must never fail the chapter that
+        # already translated successfully (its cache file is already written).
+        if new_html is not None and args.qa_chapter and args.cache_dir and not args.no_cache:
+            qa_path = os.path.join(args.cache_dir, doc.replace("/", "__") + ".qa.md")
+            if not os.path.exists(qa_path):
+                try:
+                    src_soup = BeautifulSoup(book["entries"][doc].decode("utf-8", errors="replace"),
+                                             "html.parser")
+                    report = qa_review_document(
+                        src_soup.get_text("\n"), BeautifulSoup(new_html, "html.parser").get_text("\n"),
+                        glossary_text, cast_text, instructions_text, args.model,
+                        args.temperature, args.max_tokens, args.timeout, args.num_ctx,
+                        args.provider, args.openrouter_delay)
+                    with open(qa_path, "w", encoding="utf-8") as f:
+                        f.write(report + "\n")
+                    with print_lock:
+                        print(f"  [{i}/{total}] {doc}: QA written ({(time.time()-tb):.1f}s)")
+                except Exception as e:
+                    with print_lock:
+                        print(f"  [{i}/{total}] {doc}: QA failed ({e})", file=sys.stderr)
         with print_lock:
             print(f"  [{i}/{total}] {doc}: done ({(time.time()-tb):.1f}s)")
         return doc, new_html
@@ -1350,7 +1417,7 @@ def translate_text(text, src, dst, model, temperature, max_tokens, timeout, glos
                         openrouter_delay=openrouter_delay))
         return 0
     except ServerError as e:
-        if provider in ("groq", "openrouter"):
+        if provider == "openrouter":
             sys.stderr.write(f"Remote API unreachable ({e})\n")
         else:
             sys.stderr.write(f"Ollama server not running. Start it with: ollama serve ({e})\n")
@@ -1531,6 +1598,12 @@ def run_self_test() -> int:
           and "new" in full4 and "A\tx" in hint4
           and "single" in full7 and "A\tx" in hint7
           and "old" not in full4 and "new" not in full1)
+
+    pl = _openrouter_payload("deepseek/deepseek-v4-flash-0731", "s", "u", 0.38, 200, False)
+    check("openrouter payload: sample params + provider lock",
+          pl["top_p"] == 0.88 and pl["frequency_penalty"] == 0.05
+          and pl["presence_penalty"] == 0.0 and pl["reasoning"] == {"enabled": False}
+          and pl["provider"] == {"order": [OPENROUTER_PROVIDER], "allow_fallbacks": False})
 
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:

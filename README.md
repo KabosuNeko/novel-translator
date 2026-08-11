@@ -8,15 +8,14 @@ Không hardcode theo series — trỏ vào bất kỳ file `.epub` nào là ch�
 
 ## Backend hỗ trợ
 
-| Provider    | Loại      | Ghi chú                                          |
-|-------------|-----------|--------------------------------------------------|
-| `openrouter`| API cloud | Mặc định, ưu tiên cao nhất                       |
-| `groq`      | API cloud | Fallback miễn phí khi OpenRouter lỗi             |
-| `ollama`    | Local     | Chỉ chạy khi chỉ định `--provider ollama`        |
+| Provider     | Loại      | Ghi chú                                   |
+|--------------|-----------|-------------------------------------------|
+| `openrouter` | API cloud | Mặc định (không fallback sang backend khác) |
+| `ollama`     | Local     | Chỉ chạy khi chỉ định `--provider ollama` |
 
-Thứ tự thử cloud tự động: **openrouter → groq**. Nếu cả hai đều lỗi (hết quota,
-sự cố mạng...), script dừng và thông báo lỗi rõ ràng — không lặng lẽ chuyển sang
-model cục bộ. Các chương đã dịch vẫn được giữ trong cache.
+OpenRouter là backend cloud duy nhất. Nếu OpenRouter lỗi (hết quota, sự cố
+mạng...), script dừng và thông báo lỗi rõ ràng — không lặng lẽ chuyển sang
+backend khác. Các chương đã dịch vẫn được giữ trong cache.
 
 Ollama **không bao giờ tự fallback**: chỉ kích hoạt khi bạn chủ động chọn
 `--provider ollama`.
@@ -43,16 +42,12 @@ cp .env.example .env
 Sửa `.env`:
 
 ```dotenv
-# OpenRouter (chính) — https://openrouter.ai/settings/keys
+# OpenRouter — https://openrouter.ai/settings/keys
 OPENROUTER_API_KEY_1=sk-or-...
-
-# Groq (fallback, miễn phí) — https://console.groq.com/keys
-GROQ_API_KEY_1=gsk_...
 ```
 
-Mỗi provider có thể khai báo nhiều key (`_2`, `_3`, ...). Khi gặp lỗi 429
-(hết quota), script tự xoay vòng sang key kế tiếp. Thiếu provider nào cũng chạy
-bình thường — chỉ mất đi tầng dự phòng tương ứng.
+Khai báo được nhiều key (`_2`, `_3`, ...). Khi gặp lỗi 429 (hết quota), script
+tự xoay vòng sang key kế tiếp.
 
 ## Sử dụng
 
@@ -80,17 +75,15 @@ trong cache được tái sử dụng, không tốn token.
 
 - `--glossary` / `--cast` / `--instructions` là **tùy chọn** nhưng cải thiện đáng
   kể chất lượng dịch (tên riêng, xưng hô). Xem [File hỗ trợ](#file-hỗ-trợ-glossary--cast--instructions).
-- `--parallel 4`: dịch 4 chương đồng thời, phù hợp provider trả phí. Mỗi chương
-  có file cache riêng nên các thread không xung đột. Với Groq free tier, giữ
-  `--parallel 1` kèm `--groq-delay`.
-- `--chunk-size 16000`: chunk lớn hơn mặc định, an toàn trên v4-flash (output cap
-  rất lớn).
+- `--parallel 4`: dịch 4 chương đồng thời. Mỗi chương có file cache riêng nên
+  các thread không xung đột.
+- `--chunk-size 16000`: cap cứng; giới hạn thực tế là `--chunk-words 2500`
+  (từ nguồn mỗi chunk — không gửi quá 2.500 từ một lúc).
 
 ### Chọn backend
 
 ```bash
 .venv/bin/python translate_epub.py a.epub --provider openrouter  # mặc định
-.venv/bin/python translate_epub.py a.epub --provider groq        # ưu tiên Groq
 .venv/bin/python translate_epub.py a.epub --provider ollama      # chỉ local
 ```
 
@@ -167,6 +160,24 @@ chỉnh sửa trực tiếp, sau đó chạy lại lệnh để rebuild EPUB. Sc
 `examples/qa_review.txt` là checklist cho agent QA (không gửi cho model dịch):
 tên riêng nhất quán xuyên suốt, không còn tiếng Anh sót lại, không lỗi hệ thống...
 
+### QA tự động từng chương (mặc định bật)
+
+Ngay sau khi dịch xong mỗi chapter, script gọi **chính model/provider đang
+chạy** để QA review **cả chapter** vừa dịch (so với bản gốc, theo cast/
+glossary/instructions nếu có) và ghi kết quả thành `<doc>.qa.md` cạnh file
+cache — không đợi dịch xong cả quyển mới review:
+
+```bash
+.venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub"   # QA từng chapter tự chạy
+.venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub" --no-qa-chapter   # tắt
+```
+
+- Lỗi QA không làm fail chapter — chỉ in cảnh báo; chapter đã dịch vẫn được giữ.
+- Chapter chạy lại từ cache nhưng chưa có file `.qa.md` sẽ được QA bổ sung
+  (resume an toàn, không tốn token dịch lại).
+- QA tốn thêm 1 lượt gọi model mỗi chapter (temperature thấp, giới hạn 8000
+  token output; chapter quá dài được cắt ở 50.000 ký tự mỗi bên).
+
 Khi đóng EPUB, script mặc định thực hiện thêm:
 
 - **Dịch toàn bộ file, không chỉ nội dung**: nhãn mục lục `toc.ncx` (và
@@ -231,24 +242,27 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 
 | Cờ | Mặc định | Ý nghĩa |
 |----|----------|---------|
-| `--provider` | `openrouter` | Backend: `ollama` / `groq` / `openrouter` (chain cloud: openrouter → groq) |
-| `--model` | theo provider | Model: OR `deepseek/deepseek-v4-flash`, Groq `qwen/qwen3.6-27b`, Ollama `gemma4:e4b` |
+| `--provider` | `openrouter` | Backend: `openrouter` (mặc định) hoặc `ollama` (local) |
+| `--model` | theo provider | Model: OR `deepseek/deepseek-v4-flash-0731`, Ollama `gemma4:e4b` |
 | `--src` | từ metadata | Ngôn ngữ nguồn (`en`, `ja`, ...) |
 | `--dst` | `vi` | Ngôn ngữ đích |
 | `--out` | `<stem>_<dst>.epub` | Đường dẫn output riêng |
 | `--cache-dir` | `<stem>_<dst>_cache` | Thư mục cache chương |
 | `--no-cache` | - | Tắt cache |
 | `--parallel` | 1 | Số chương dịch đồng thời tối đa |
-| `--chunk-size` | 8000 | Ký tự tối đa mỗi chunk gửi model (16000 an toàn trên v4-flash) |
+| `--chunk-size` | 16000 | Ký tự tối đa mỗi chunk (cap cứng; giới hạn thực tế là `--chunk-words`) |
+| `--chunk-words` | 2500 | Từ nguồn tối đa mỗi chunk (mặc định 2500 = khoảng 1500–2500 từ; ký tự CJK tính là 1 từ; `0` để tắt) |
 | `--max-tokens` | 12000 | Giới hạn token phản hồi |
-| `--temperature` | 0.3 | Mức sáng tạo |
+| `--temperature` | 0.38 | Mức sáng tạo |
 | `--timeout` | 600 | Thời gian chờ mỗi request (giây) |
 | `--retries` | 3 | Số lần thử lại API mỗi chunk |
 | `--glossary` | - | File glossary `term<TAB>translation` |
 | `--cast` | - | File cast / timeline xưng hô |
 | `--instructions` | - | File luật dịch chung cho cả bộ |
 | `--openrouter-delay` | 1.0 | Giãn cách giữa các request OpenRouter (giây) |
-| `--groq-delay` | 45.0 | Giãn cách giữa các request Groq (giây, TPM thấp) |
+| `--or-provider` | `CoreWeave` | Khoá cứng endpoint provider trên OpenRouter (chỉ gọi host này, không fallback host khác) |
+| `--no-or-lock` | - | Tắt khoá endpoint: để OpenRouter tự route giữa các host (và khôi phục fallback cloud) |
+| `--no-qa-chapter` | - | Tắt QA tự động từng chương (mặc định bật) |
 | `--num-ctx` | 4096 | Context window; giữ ≤ 4096 khi VRAM nhỏ (Ollama) |
 | `--no-localize-meta` | - | Giữ nhãn toc.ncx + tiêu đề gốc (không dịch metadata) |
 | `--no-relax-css` | - | Tắt CSS layout đọc (mặc định bật) |
@@ -262,7 +276,7 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 ## Kiểm tra
 
 ```bash
-.venv/bin/python translate_epub.py --self-test   # 13 checks nội bộ
+.venv/bin/python translate_epub.py --self-test   # 14 checks nội bộ
 .venv/bin/python -m unittest discover -s tests   # test ngoài script
 ```
 

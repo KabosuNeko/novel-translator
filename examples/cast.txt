@@ -1,13 +1,29 @@
-# cast.txt - [Một Ví Dụ] (Isekai/Game Fantasy)
-# Mỗi dòng: Tên<TAB>Giới tính, Tuổi/Chủng tộc, Vai trò/Mô tả ngắn. Tự xưng, gọi người, được gọi.
-# Timeline: dòng bắt đầu bằng @chRANGE (R = N, N-M hoặc N+) chỉ áp dụng cho chương đó.
-# Ghi chú: tên riêng giữ nguyên roman không dấu; mô tả + xưng hô viết có dấu.
-# Dùng: .venv/bin/python translate_epub.py truyen.epub --cast examples/cast.txt
+# ==============================================================================
+# cast.txt — DÀN NHÂN VẬT & QUY CHUẨN XƯNG HÔ (mẫu cho một bộ truyện)
+# ==============================================================================
+# Mỗi dòng:  <Tên><TAB><Mô tả + quy chuẩn xưng hô>
+#   * TAB thật giữa Tên và Mô tả; dòng "#" là comment.
+#   * Tên giữ nguyên roman không dấu; MÔ TẢ + XƯNG HÔ viết tiếng Việt có dấu.
+#   * Xưng hô tiếng Việt phải nêu đủ CẢ CHIỀU:  A gọi B là gì VÀ B gọi A là gì.
+#   * Mô tả càng cụ thể càng tốt — model dựa 100% vào file này để chọn xưng hô.
+# Dùng:  python translate_epub.py truyen.epub --cast examples/cast.txt
 #
-Kazuma	nam, 20 tuổi, con người, nhân vật chính, rơi vào thế giới game, chơi kiểu thận trọng. Tự xưng: "tôi". Gọi Aria là "em". Được Aria gọi là "anh".
-Aria	nữ, 17 tuổi, con người, em gái của Kazuma. Tự xưng: "em". Gọi Kazuma là "anh". Được Kazuma gọi là "em".
-Old Man Hank	nam, 50 tuổi, con người, chủ quán trọ của hai anh em. Tự xưng: "tôi"/"chú". Gọi Kazuma và Aria là "cháu". Được họ gọi là "chú".
-# --- mối quan hệ thay đổi theo truyện ---
-@ch1-3	Kazuma và Aria mới gặp, chưa thân: hai người xưng hô "mày"/"tao" với nhau.
-@ch4+	Kazuma và Aria đã thân: Aria gọi Kazuma là "anh", Kazuma gọi Aria là "em".
-@ch10+	Kazuma lên cấp "anh hùng": từ chương đó thuộc hạ NPC gọi anh là "đại nhân".
+# TIMELINE — dòng "@chRANGE" mở một giai đoạn (R = N, N-M hoặc N+, theo thứ tự
+# spine từ 1); các dòng bên dưới nó chỉ áp dụng cho khoảng chương đó. Dòng
+# không nằm trong giai đoạn nào = áp dụng cho MỌI chương.
+# ------------------------------------------------------------------------------
+
+# --- Nhân vật cố định (mọi chương) ---
+Kazuma	nam, 20 tuổi, con người, nhân vật chính (POV), kín đáo, lý trí, chơi kiểu thận trọng. Tự xưng "tôi". Gọi Aria là "em", gọi Hank là "chú". Được Aria gọi là "anh", được Hank gọi là "cháu".
+Aria	nữ, 17 tuổi, con người, em gái Kazuma, lanh lợi, hơi bướng. Tự xưng "em". Gọi Kazuma là "anh", gọi Hank là "chú". Được Kazuma gọi là "em", được Hank gọi là "cháu".
+Old Man Hank	nam, 50 tuổi, con người, chủ quán trọ, cựu lính đánh thuê, tốt bụng. Tự xưng "tôi"/"chú". Gọi Kazuma và Aria là "cháu". Được họ gọi là "chú".
+Lady Seraphine	nữ, 28 tuổi, con người, quý tộc, đội trưởng Hội Crimson, nghiêm khắc. Tự xưng "ta". Gọi Kazuma là "cậu". Được Kazuma/Aria gọi là "tiểu thư" hoặc "đội trưởng".
+
+# --- Giai đoạn 1 (chương 1-3): hai anh em mới gặp, chưa thân ---
+@ch1-3	Kazuma và Aria xưng hô "mày"/"tao" với nhau; Aria CHƯA gọi Kazuma là "anh".
+
+# --- Giai đoạn 2 (từ chương 4): đã thân thiết ---
+@ch4+	Aria gọi Kazuma là "anh", Kazuma gọi Aria là "em".
+
+# --- Giai đoạn 3 (từ chương 10): Kazuma thành anh hùng ---
+@ch10+	Thuộc hạ/NPC gọi Kazuma là "đại nhân"; Kazuma xưng "ta" khi nói với thuộc hạ, vẫn xưng "tôi" khi nói với Aria/Hank.

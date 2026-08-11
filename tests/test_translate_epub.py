@@ -48,6 +48,31 @@ class TestChunking(unittest.TestCase):
         for c in chunks:
             self.assertLessEqual(sum(len(b.get_text(" ", strip=False)) for b in c), 800)
 
+    def test_chunks_respect_max_words(self):
+        soup = BeautifulSoup(
+            "<p>" + "word " * 1000 + "</p><p>" + "word " * 1000 + "</p>", "html.parser")
+        blocks = list(te.iter_blocks(soup))
+        chunks = te.build_chunks(blocks, 10 ** 6, 1500)
+        self.assertEqual(len(chunks), 2)
+
+    def test_count_words_cjk(self):
+        self.assertEqual(te._count_words("hello world"), 2)
+        self.assertEqual(te._count_words("第一章"), 3)  # 3 CJK chars, no space
+        self.assertEqual(te._count_words("第一章 朝"), 4)  # 4 CJK chars
+
+    def test_single_block_over_limit_is_split(self):
+        """One oversized paragraph must be split into <=max_words parts, never
+        sent whole (a 7000-word <p> used to become a single 7000-word chunk)."""
+        soup = BeautifulSoup("<p>" + "word " * 7000 + "</p>", "html.parser")
+        blocks = list(te.iter_blocks(soup))
+        chunks = te.build_chunks(blocks, 10 ** 6, 2500, soup)
+        words = [sum(te._count_words(b.get_text(" ", strip=False)) for b in c)
+                 for c in chunks]
+        self.assertEqual(len(chunks), 3)
+        self.assertTrue(all(w <= 2500 for w in words), words)
+        # parts are spliced into the soup so translated content survives
+        self.assertEqual(len(soup.find_all("p")), 3)
+
 
 class TestCastParse(unittest.TestCase):
     def test_cast_timeline(self):
@@ -91,38 +116,29 @@ class TestEpubRoundTrip(unittest.TestCase):
 
 
 class TestCloudChain(unittest.TestCase):
-    def test_chain_rotation(self):
-        delays = {"openrouter": 2.0, "groq": 3.0}
+    def test_chain_openrouter_only(self):
+        """OpenRouter is the only cloud backend; the chain never includes
+        another provider, so a provider swap can never happen mid-run."""
         self.assertEqual(
-            [p for p, _ in te._cloud_chain("openrouter", delays)],
-            ["openrouter", "groq"],
-        )
-        self.assertEqual(
-            [p for p, _ in te._cloud_chain("groq", delays)],
-            ["groq", "openrouter"],
+            [p for p, _ in te._cloud_chain("openrouter", {"openrouter": 2.0})],
+            ["openrouter"],
         )
 
-    def test_translate_failover_to_backendrequest(self):
-        """All cloud providers failing must raise BackendRequest (never
-        silently fall back to a local model)."""
-        original = {
-            name: getattr(te, name)
-            for name in ("_translate_openrouter", "_translate_groq")
-        }
+    def test_translate_openrouter_failure(self):
+        """OpenRouter failing must propagate (never silently fall back to a
+        local model)."""
+        original = te._translate_openrouter
 
         def boom(*args, **kwargs):
             raise te.BackendRequest("kaput")
 
         te._translate_openrouter = boom
-        te._translate_groq = boom
         try:
-            with self.assertRaises(te.BackendRequest) as ctx:
+            with self.assertRaises(te.BackendRequest):
                 te.translate("m", "s", "u", temperature=0, max_tokens=1,
                              timeout=1, provider="openrouter")
-            self.assertIn("ollama", str(ctx.exception))
         finally:
-            for name, fn in original.items():
-                setattr(te, name, fn)
+            te._translate_openrouter = original
 
     def test_translate_ollama_refuses_failover_off(self):
         """provider='ollama' must call the local backend even when cloud
@@ -370,6 +386,74 @@ class TestInlineNesting(unittest.TestCase):
         node = te.sanitize_inner(html)[0]
         self.assertEqual(node.get("class"), ["red"])
         self.assertIsNone(node.get("data-x"))
+
+
+class TestOpenRouterPayload(unittest.TestCase):
+    def test_sample_params_and_provider_lock(self):
+        pl = te._openrouter_payload("deepseek/deepseek-v4-flash-0731", "s", "u", 0.38, 200, False)
+        self.assertEqual(pl["top_p"], 0.88)
+        self.assertEqual(pl["frequency_penalty"], 0.05)
+        self.assertEqual(pl["presence_penalty"], 0.0)
+        self.assertEqual(pl["reasoning"], {"enabled": False})
+        self.assertEqual(pl["provider"], {"order": [te.OPENROUTER_PROVIDER],
+                                          "allow_fallbacks": False})
+
+    def test_json_mode_and_lock_disable(self):
+        pl = te._openrouter_payload("m", "s", "u", 0.38, 200, True)
+        self.assertEqual(pl["response_format"], {"type": "json_object"})
+        old = te.OPENROUTER_LOCK["enabled"]
+        te.OPENROUTER_LOCK["enabled"] = False
+        try:
+            pl = te._openrouter_payload("m", "s", "u", 0.38, 200, False)
+            self.assertNotIn("provider", pl)
+        finally:
+            te.OPENROUTER_LOCK["enabled"] = old
+
+
+class TestQaReview(unittest.TestCase):
+    def test_qa_review_document_calls_translate(self):
+        calls = []
+
+        def fake_translate(model, system, user, temperature, max_tokens, timeout,
+                           json_mode=False, num_ctx=4096, provider="openrouter",
+                           openrouter_delay=0.0):
+            calls.append((system, user, temperature, max_tokens))
+            return "KHÔNG CÓ LỖI"
+
+        old = te.translate
+        te.translate = fake_translate
+        try:
+            report = te.qa_review_document("src text", "dst text", "gl", "cast",
+                                           "ins", "m", 0.38, 12000, 60, 4096,
+                                           "openrouter")
+            self.assertEqual(report, "KHÔNG CÓ LỖI")
+            sys_p, user, temp, max_tokens = calls[0]
+            self.assertIn("QA/QC", sys_p)
+            self.assertIn("SOURCE:\nsrc text", user)
+            self.assertIn("dst text", user)
+            self.assertIn("GLOSSARY:\ngl", user)
+            self.assertEqual(temp, 0.1)
+            self.assertEqual(max_tokens, 8000)
+        finally:
+            te.translate = old
+
+    def test_qa_caps_long_chapters(self):
+        long_src = "x" * 60000
+
+        def fake_translate(model, system, user, temperature, max_tokens, timeout,
+                           json_mode=False, num_ctx=4096, provider="openrouter",
+                           openrouter_delay=0.0):
+            self.assertLessEqual(len(user), 50000 * 2 + 2000)
+            self.assertIn("truncated", user)
+            return "KHÔNG CÓ LỖI"
+
+        old = te.translate
+        te.translate = fake_translate
+        try:
+            te.qa_review_document(long_src, "short dst", "", "", "", "m", 0.38,
+                                  12000, 60, 4096, "openrouter")
+        finally:
+            te.translate = old
 
 
 if __name__ == "__main__":

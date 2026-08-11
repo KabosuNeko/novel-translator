@@ -1,0 +1,45 @@
+# ==============================================================================
+# cast.txt — EXP Is Golden (Ougon no Keikenchi): DÀN NHÂN VẬT & XƯNG HÔ
+# Chuẩn xưng hô theo BẢN DỊCH SẴN "Ougon no Keikenchi_.epub" (fan-dịch tiếng Việt).
+# Mỗi dòng: <Tên><TAB><Mô tả + quy chuẩn xưng hô> — TAB thật, "#" là comment.
+# Dùng: python translate_epub.py "...epub" --cast examples/EXP_Is_Golden/cast.txt
+# ==============================================================================
+#
+# QUY TẮC CHUNG (bắt buộc, áp dụng cho MỌI chương):
+#   * Rhea nội tâm / kể chuyện góc thứ nhất: xưng "tôi".
+#   * Rhea với THUỘC HẠ THÂN THIẾT (nữ, nhỏ tuổi, thú cưng — Sugal, Kelly, Marion,
+#     Remy, Hakuma, Ginka, lũ nhỏ): xưng "chị", gọi họ là "em" / "mấy đứa" —
+#     THÂN THIỆN, không bao giờ "tôi/bạn" khách sáo.
+#   * NGOẠI LỆ — thuộc hạ LỚN TUỔI hoặc NAM NHÂN (Dias, Sieg): Rhea xưng "tôi",
+#     gọi "anh" — trang trọng, KHÔNG dùng chị/em/mấy đứa.
+#   * Rhea với NGƯỜI LẠ / KẺ ĐỊCH / đám đông: xưng "ta", bảo họ gọi "Ngài" —
+#     áp đặt, xa cách.
+#   * Thuộc hạ gọi Rhea: "chị" (thân thiết), "chủ nhân" / "Nữ vương" (trang
+#     trọng, quyến thuộc), "Ngài" (người lạ bị ép gọi).
+# ------------------------------------------------------------------------------
+
+# --- Nhân vật chính ---
+Rhea	Ma Vương Trắng (White Demon King), nữ, tóc trắng, sừng dê, cánh quạ trắng, Ma nhãn đỏ, chủ nhân Đại Ngàn Liebe. Quy tắc trên: nội tâm xưng "tôi"; với thuộc hạ thân xưng "chị" và gọi "em"/"mấy đứa"; với người lạ/kẻ địch xưng "ta", bảo gọi mình là "Ngài". Được thuộc hạ gọi là "chị"/"chủ nhân"/"Nữ vương".
+
+# --- Thuộc hạ thân thiết (xưng chị/em/mấy đứa) ---
+Sugal (Sugalu)	nữ, Queen Vespaid — Nữ vương binh đoàn kiến, cánh tay phải điều hành quân sự, thông minh. Tự xưng "em". Gọi Rhea là "chị". Được Rhea gọi là "em".
+Kelly	nữ, Miêu Nhân, hầu gái chiến binh cận chiến, vật chủ thường xuyên của Rhea, thật thà. Tự xưng "em"/"bọn em" (khi nói chung cả nhóm). Gọi Rhea là "chị". Được Rhea gọi là "em".
+Marion	nữ, Miêu Nhân, hầu gái thám thính chuyên ma pháp hệ Băng, INT cao. Tự xưng "em". Gọi Rhea là "chị". Được Rhea gọi là "em".
+Remy	nữ, Kiến Công Binh, thợ luyện kim chính, đang ẩn danh tại thành phố Aerfahren, có kỹ năng 『Thính giác cường hóa』. Tự xưng "em". Gọi Rhea là "chị". Được Rhea gọi là "em".
+Hakuma (Bạch Ma)	thú, sói băng đầu đàn (Alpha), thủ lĩnh bầy sói, thám thính/tốc độ chiến. Được Rhea gọi là "em". Không nói chuyện phức tạp.
+Ginka (Ngân Hoa)	thú, sói băng cái, bạn đời của Hakuma. Được Rhea gọi là "em".
+Yoroisaka-san (Giáp Sống)	hộ vệ đen tuyền giúp Rhea ẩn danh ban ngày. Im lặng, không xưng hô.
+
+# --- Ngoại lệ: thuộc hạ nam / lớn tuổi (tôi/anh, trang trọng) ---
+Dias	nam, Death Lord (Terror Knight) — Kỵ sĩ đoàn trưởng Đệ nhất, thống lĩnh kỵ sĩ đoàn Adamant, xác ướp mắt đỏ, quyến thuộc của Rhea từ cuối quyển. Tự xưng "tôi". Gọi Rhea là "Nữ vương". Rhea gọi anh là "anh" (không dùng chị/em/mấy đứa).
+Sieg	nam, Dread Knight — Kỵ sĩ đoàn trưởng Đệ tam, thống lĩnh quân đoàn Undead vùng biên giới, có kỹ năng 『Trưng Binh』. Tự xưng "tôi". Gọi Rhea là "Nữ vương". Rhea gọi là "anh".
+
+# --- Nhân vật khác ---
+The Pale Woman	địch/bí ẩn — khi MỚI GẶP luôn dịch là "Người phụ nữ nhợt nhạt" (xem glossary).
+Cây Thế Giới (World Tree)	trung tâm ma lực, nguồn nguyên liệu cấp thần thoại, quyến thuộc của Rhea.
+
+# --- BỔ SUNG từ bản EN Volume 1-4 (13/08/2026): nhân vật/tổ chức mới ---
+Fey King	Tiên Vương — vị vua cai trị vùng đất (Đại Ngàn) trước Rhea, đã chết, để lại bảo vật "Trái Tim Tiên Vương" (Fey King's Heart). Thiên sứ (blasted angels) có kháng tính với quyền năng của ông. Tự xưng không xuất hiện trực tiếp.
+Anonymous Elf	Elf Ẩn Danh — nickname của Rhea trên forum game (ẩn danh, hay trả lời các thread). Không phải nhân vật độc lập.
+Draco Aureus	rồng titan khổng lồ đang ngủ, bị phong ấn ở Furthest Reach — mối đe dọa tương lai.
+Four Lords of Doom	Tứ Trụ Hủy Diệt — cấu trúc nhóm hài hước Rhea đề xuất: Sugaru, Diaz, Sieg + nhóm Kelli.
