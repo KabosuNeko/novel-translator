@@ -652,6 +652,10 @@ def sanitize_inner(html_str: str):
 
 
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+# Sentence-ending punctuation: cutting at these boundaries keeps every chunk
+# starting/ending on a whole sentence, so the model never loses context to a
+# sentence split across two requests.
+_SENT_END_RE = re.compile(r"[.!?。！？…»\"'”’)\]]$")
 
 
 def _count_words(text: str) -> int:
@@ -681,19 +685,41 @@ def _split_block(block, soup, max_chars: int, max_words: int) -> list:
                 limit_c = max_chars - cur_len
                 if len(words) == 1 and _count_words(words[0]) > limit_w:
                     # Whitespace-free text (CJK) splits(" ") into one giant
-                    # "word"; cut it by characters instead.
+                    # "word"; cut it by characters, preferring the last
+                    # sentence-ending mark inside the window.
                     n_cut = max(1, min(limit_w, limit_c))
+                    ends = [mm.end() for mm in
+                            re.finditer(r"[。！？….!?]", words[0][:n_cut])]
+                    if ends:
+                        n_cut = ends[-1]
                     cur.append(words[0][:n_cut])
                     cur_len += n_cut
                     cur_w += n_cut
                     text = words[0][n_cut:]
                 else:
-                    take, acc_w, acc_c = 1, _count_words(words[0]), len(words[0])
-                    while take < len(words) and acc_w + _count_words(words[take]) <= limit_w \
-                            and acc_c + 1 + len(words[take]) <= limit_c:
-                        acc_w += _count_words(words[take])
-                        acc_c += 1 + len(words[take])
+                    take, best = 0, 0
+                    acc_w = acc_c = 0
+                    for wd in words:
+                        nw = acc_w + _count_words(wd)
+                        nc = acc_c + (1 if acc_c else 0) + len(wd)
+                        if (acc_w and nw > limit_w) or nc > limit_c:
+                            break
+                        acc_w, acc_c = nw, nc
                         take += 1
+                        if _SENT_END_RE.search(wd):
+                            best = take
+                    if best:
+                        # Cut at the last whole sentence inside the limit
+                        # instead of mid-sentence, so no sentence is split
+                        # across two requests (context stays intact).
+                        take = best
+                        acc_w = acc_c = 0
+                        for wd in words[:take]:
+                            acc_w += _count_words(wd)
+                            acc_c += (1 if acc_c else 0) + len(wd)
+                    if take == 0:
+                        take = 1
+                        acc_w, acc_c = _count_words(words[0]), len(words[0])
                     cur.append(" ".join(words[:take]))
                     cur_len += acc_c + 1
                     cur_w += acc_w

@@ -73,6 +73,19 @@ class TestChunking(unittest.TestCase):
         # parts are spliced into the soup so translated content survives
         self.assertEqual(len(soup.find_all("p")), 3)
 
+    def test_split_never_tears_sentences(self):
+        """Splitting cuts at sentence boundaries: no sentence may be split
+        across two requests (that would lose the model's context)."""
+        sent = ("a " * 49 + "Stop. ") * 60  # 60 sentences x 50 words = 3000
+        soup = BeautifulSoup("<p>" + sent + "</p>", "html.parser")
+        chunks = te.build_chunks(list(te.iter_blocks(soup)), 16000, 2500, soup)
+        texts = [" ".join(b.get_text(" ", strip=False) for b in c).rstrip()
+                 for c in chunks]
+        self.assertEqual(len(chunks), 2)
+        for t in texts:
+            self.assertTrue(t.endswith("Stop."), t[-30:])
+            self.assertEqual(t.count("Stop.") * 50, len(t.split()))
+
 
 class TestCastParse(unittest.TestCase):
     def test_cast_timeline(self):
