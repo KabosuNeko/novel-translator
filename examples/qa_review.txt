@@ -78,7 +78,12 @@ BƯỚC 2: XOÁ TRANG NXB / CREDIT / COPYRIGHT
 - KHÔNG dịch thuật ngữ pháp lý/credit thành nội dung cốt truyện.
 
 BƯỚC 3: RÀ SOÁT THEO GLOSSARY & CAST (ĐỒNG BỘ THUẬT NGỮ)
-- Cưỡng chế thay tên sai theo mapping trong `glossary.txt`/`cast.txt`.
+- **QUAN TRỌNG: Glossary/cast dùng để kiểm tra BẢN DỊCH (DST), không phải
+  SOURCE.** Nếu SOURCE ghi "Leah" nhưng bản dịch đã ghi "Rhea" (đúng glossary),
+  đó KHÔNG phải là lỗi — không báo, không sửa. Chỉ báo lỗi khi BẢN DỊCH viết
+  sai so với glossary/cast.
+- Cưỡng chế thay tên sai trong BẢN DỊCH theo mapping trong `glossary.txt`/
+  `cast.txt`.
 - Đồng bộ tổ chức/chiêu thức/kỹ năng theo `glossary.txt`; mọi thuật ngữ lệch
   phải được ghi đè sửa lại.
 - Kiểm tên riêng xuyên suốt: cùng một nhân vật/địa danh KHÔNG được đổi cách

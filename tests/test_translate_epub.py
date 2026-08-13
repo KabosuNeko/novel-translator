@@ -89,16 +89,19 @@ class TestChunking(unittest.TestCase):
 
 class TestCastParse(unittest.TestCase):
     def test_cast_timeline(self):
-        always, phases = te.parse_cast("# c\nA\tx\n@ch1-3\told\n@ch4+\tnew\n@ch7\tsingle\n")
+        always, phases, povs = te.parse_cast("# c\nA\tx\n@ch1-3\told\n@ch4+\tnew\n@ch7\tsingle\n@pov ch1-3: Kazuma (xưng tôi)\n")
         self.assertEqual(len(always), 1)
         self.assertEqual(len(phases), 3)
-        full1, hint1 = te.cast_for_chapter(always, phases, 1)
-        full4, hint4 = te.cast_for_chapter(always, phases, 4)
-        full7, hint7 = te.cast_for_chapter(always, phases, 7)
+        self.assertEqual(len(povs), 1)
+        full1, hint1 = te.cast_for_chapter(always, phases, 1, povs)
+        full4, hint4 = te.cast_for_chapter(always, phases, 4, povs)
+        full7, hint7 = te.cast_for_chapter(always, phases, 7, povs)
         self.assertIn("old", full1)
         self.assertIn("A\tx", hint1)
+        self.assertIn("Kazuma", hint1)
         self.assertIn("new", full4)
         self.assertIn("A\tx", hint4)
+        self.assertNotIn("Kazuma", hint4)
         self.assertIn("single", full7)
         self.assertNotIn("old", full4)
         self.assertNotIn("new", full1)
@@ -465,6 +468,57 @@ class TestQaReview(unittest.TestCase):
         try:
             te.qa_review_document(long_src, "short dst", "", "", "", "m", 0.38,
                                   12000, 60, 4096, "openrouter")
+        finally:
+            te.translate = old
+
+
+class TestStripFurigana(unittest.TestCase):
+    def test_strip_furigana_html(self):
+        html = '<p><ruby>漢字<rt>かんじ</rt><rp>(</rp></ruby>と<ruby>文<rt>ふみ</rt></ruby>字</p>'
+        soup = te.strip_furigana(html)
+        self.assertNotIn("かんじ", str(soup))
+        self.assertNotIn("ふみ", str(soup))
+        self.assertIn("漢字と文字", soup.get_text())
+
+
+class TestImgAltTranslation(unittest.TestCase):
+    def test_img_alt_extracted_and_translated(self):
+        html = '<div><p>Story</p><img src="ill.jpg" alt="A brave knight" title="Cover art"/></div>'
+        soup = BeautifulSoup(html, "html.parser")
+
+        def fake_translate(model, system, user, temperature, max_tokens, timeout,
+                           json_mode=False, num_ctx=4096, provider="openrouter",
+                           openrouter_delay=0.0):
+            return '{"t": ["Một hiệp sĩ dũng cảm", "Ảnh bìa"]}'
+
+        old = te.translate
+        te.translate = fake_translate
+        try:
+            n = te.translate_img_attrs(soup, "m", "s", "fs", 0.38, 1000, 60, 1, 4096, "openrouter")
+            self.assertEqual(n, 2)
+            img = soup.find("img")
+            self.assertEqual(img["alt"], "Một hiệp sĩ dũng cảm")
+            self.assertEqual(img["title"], "Ảnh bìa")
+        finally:
+            te.translate = old
+
+
+class TestCompactJsonSchema(unittest.TestCase):
+    def test_translate_chunk_compact_json(self):
+        def fake_translate(model, system, user, temperature, max_tokens, timeout,
+                           json_mode=False, num_ctx=4096, provider="openrouter",
+                           openrouter_delay=0.0):
+            req = json.loads(user)
+            self.assertIn("b", req)
+            self.assertEqual(req["b"], ["Hello", "World"])
+            return '{"t": ["Xin chào", "Thế giới"]}'
+
+        import json
+        old = te.translate
+        te.translate = fake_translate
+        try:
+            out = te.translate_chunk("m", "s", "fs", ["Hello", "World"], 0.38, 1000, 60, 1, 4096, "openrouter")
+            self.assertEqual(out, ["Xin chào", "Thế giới"])
         finally:
             te.translate = old
 

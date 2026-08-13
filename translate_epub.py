@@ -49,10 +49,11 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_OPENROUTER_MODEL = "deepseek/deepseek-v4-flash-0731"
 # OpenRouter endpoint-provider lock: only this provider is used and endpoint
 # fallback is forbidden, so a mid-run provider swap can never change
-# context/quality. Default "CoreWeave" (99.9% uptime, low latency, ~half the
-# price of Wafer Fast); DeepSeek official is the only one guaranteed to run
-# the 0731 build. Override via --or-provider, disable via --no-or-lock.
-OPENROUTER_PROVIDER = "CoreWeave"
+# context/quality. Default "StreamLake" (JSON round-trip compatible, 60 tps
+# measured, ~40 % off list price); DeepSeek official is the only one
+# guaranteed to run the 0731 build. Override via --or-provider,
+# disable via --no-or-lock.
+OPENROUTER_PROVIDER = "StreamLake"
 OPENROUTER_LOCK = {"provider": OPENROUTER_PROVIDER, "enabled": True}
 # Extra sampling params for OpenRouter requests (chosen setup: temperature 0.38
 # is the CLI default; these keep output consistent for long translation runs).
@@ -78,6 +79,7 @@ p {
 }
 h1, h2, h3, h4 {
   text-indent: 0;
+  text-align: left;
   line-height: 1.3;
   margin-top: 1.2em;
   margin-bottom: 0.6em;
@@ -573,6 +575,22 @@ def iter_blocks(soup: BeautifulSoup):
             yield div
 
 
+def strip_furigana(html_or_soup):
+    """Remove <rt>/<rp> (furigana readings) from ruby markup before
+    sending to the LLM. Keeps the base kanji text and unwraps <ruby>."""
+    if isinstance(html_or_soup, str):
+        if "<rt" not in html_or_soup and "<rp" not in html_or_soup and "<ruby" not in html_or_soup:
+            return BeautifulSoup(html_or_soup, "html.parser")
+        soup = BeautifulSoup(html_or_soup, "html.parser")
+    else:
+        soup = html_or_soup
+    for tag in soup.find_all(["rt", "rp"]):
+        tag.decompose()
+    for tag in soup.find_all("ruby"):
+        tag.unwrap()
+    return soup
+
+
 def protect_node(node) -> str:
     """Recursively convert one DOM node into text with inline tokens.
 
@@ -629,6 +647,8 @@ def restore_sentinels(text: str) -> tuple[str, bool]:
     while prev != text:
         prev = text
         text = TOKEN_RE.sub(repl, text)
+    if TOKEN_OPEN_RE.search(text) or re.search(r"\[\[/([a-z]+)\]\]", text):
+        return text, False
     return text.replace("[[", "").replace("]]", ""), True
 
 
@@ -742,7 +762,10 @@ def _split_block(block, soup, max_chars: int, max_words: int) -> list:
             cur.append(child)
             cur_len += child_len
             cur_w += child_w
-    parts.append(cur)
+    if cur.contents and (cur.get_text(" ", strip=True) or cur.find_all(True)):
+        parts.append(cur)
+    if not parts:
+        parts.append(cur)
     block.insert_after(*parts)
     block.decompose()
     return parts
@@ -938,7 +961,14 @@ def _translate_openrouter(model: str, system: str, user: str, temperature: float
                     last_err = BackendRequest(f"OpenRouter rate limit (429): {err_msg[:200]}")
                     if "per day" in err_msg:
                         raise BackendRequest(last_err.args[0] + " (daily quota exhausted)")
-                    time.sleep(60)
+                    retry_header = e.headers.get("Retry-After") if hasattr(e, "headers") and e.headers else None
+                    retry_sec = 60
+                    if retry_header:
+                        try:
+                            retry_sec = int(float(retry_header))
+                        except (ValueError, TypeError):
+                            retry_sec = 60
+                    time.sleep(min(max(1, retry_sec), 120))
                     continue
                 if e.code in (500, 502, 503):
                     raise BackendRequest(f"OpenRouter backend error ({e.code}): {err_msg[:200]}")
@@ -956,12 +986,11 @@ def system_prompt(src: str, dst: str, glossary: str, cast: str, json_mode: bool,
     )
     if json_mode:
         base += (
-            "The user sends a JSON object {\"blocks\": [{\"id\": N, \"text\": "
-            "string}, ...]}. Return ONLY a JSON object {\"translations\": "
-            "[{\"id\": N, \"text\": string}, ...]} with exactly one entry per "
-            "block id, in the same order. Never merge or drop blocks. Preserve "
-            "[[tag]]...[[/tag]] tokens exactly inside text. "
-            "Some block texts start with [HƯỚNG DẪN XƯNG HÔ: ...] - that is an "
+            "The user sends a JSON object {\"b\": [\"text1\", \"text2\", ...]}. "
+            "Return ONLY a JSON object {\"t\": [\"translation1\", \"translation2\", ...]} "
+            "with a parallel array of translated strings matching the exact same length and order. "
+            "Never merge, split, or drop items. Preserve [[tag]]...[[/tag]] tokens exactly inside text. "
+            "Some texts start with [HƯỚNG DẪN XƯNG HÔ: ...] - that is an "
             "address-term instruction for this dialogue: apply it to your "
             "Vietnamese translation, do NOT translate it, do NOT copy it into "
             "the output. No other text."
@@ -1001,11 +1030,11 @@ def system_prompt(src: str, dst: str, glossary: str, cast: str, json_mode: bool,
 def translate_chunk(model, system, fallback_system, sources, temperature, max_tokens, timeout, retries, num_ctx, provider="ollama", openrouter_delay=0.0):
     """Translate a list of source strings; returns the same-length list.
 
-    Uses a JSON round-trip so block boundaries survive. Falls back to
-    translating each block individually if the JSON parse keeps failing.
+    Uses a compact JSON round-trip ({"b": [...]}) -> ({"t": [...]}) so block
+    boundaries survive with minimal token overhead. Falls back to translating
+    each block individually if the JSON parse keeps failing.
     """
-    user = json.dumps({"blocks": [{"id": i, "text": s} for i, s in enumerate(sources)]},
-                      ensure_ascii=False)
+    user = json.dumps({"b": sources}, ensure_ascii=False)
     last_err = None
 
     for attempt in range(retries + 1):
@@ -1020,11 +1049,26 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
             if resp.startswith("```"):
                 resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
             parsed = json.loads(resp)
-            items = parsed.get("translations")
+            items = parsed.get("t")
+            if items is None:
+                items = parsed.get("translations")
+            if items is None:
+                items = parsed.get("b")
+
             if isinstance(items, list):
-                by_id = {it.get("id"): it.get("text") for it in items if isinstance(it, dict)}
-                if len(by_id) == len(sources) and all(i in by_id for i in range(len(sources))):
-                    return [by_id[i] for i in range(len(sources))]
+                if len(items) == len(sources) and all(isinstance(it, str) for it in items):
+                    return items
+                # Support dictionary list format [{"id": 0, "text": "..."}] or [{"translation": "..."}]
+                if len(items) == len(sources) and all(isinstance(it, dict) for it in items):
+                    by_id = {}
+                    for idx, it in enumerate(items):
+                        val = it.get("text") or it.get("translation") or it.get("t")
+                        if "id" in it and isinstance(it["id"], int):
+                            by_id[it["id"]] = val
+                        else:
+                            by_id[idx] = val
+                    if all(i in by_id and by_id[i] is not None for i in range(len(sources))):
+                        return [by_id[i] for i in range(len(sources))]
             last_err = ValueError(f"bad JSON shape: {resp[:120]!r}")
         except Exception as e:
             last_err = e
@@ -1049,16 +1093,23 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
     return out
 
 
-def parse_cast(text: str) -> tuple[list, list]:
-    """Split cast file into (always-lines, phase-lines).
+def parse_cast(text: str) -> tuple[list, list, list]:
+    """Split cast file into (always-lines, phase-lines, pov-lines).
 
     Phase lines start with '@chRANGE' where RANGE is N, N-M or N+ (1-based
     chapter in spine order); they apply only to chapters in range.
+    POV lines start with '@pov chRANGE: CharName (pronoun notes)'.
     """
-    always, phases = [], []
+    always, phases, povs = [], [], []
     for line in text.splitlines():
         line = line.rstrip()
         if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m_pov = re.match(r"^@pov\s+ch(\d+)(?:-(\d+))?(\+)?[:\s]+(.+)$", line.strip(), re.IGNORECASE)
+        if m_pov:
+            start = int(m_pov.group(1))
+            end = int(m_pov.group(2)) if m_pov.group(2) else (999999 if m_pov.group(3) else start)
+            povs.append((start, end, m_pov.group(4).strip()))
             continue
         m = re.match(r"^@ch(\d+)(?:-(\d+))?(\+)?\s*(.+)$", line.strip())
         if m:
@@ -1067,14 +1118,14 @@ def parse_cast(text: str) -> tuple[list, list]:
             phases.append((start, end, m.group(4)))
         else:
             always.append(line)
-    return always, phases
+    return always, phases, povs
 
 
-def cast_for_chapter(always: list, phases: list, chapter_no: int) -> tuple[str, str]:
+def cast_for_chapter(always: list, phases: list, chapter_no: int, povs: list | None = None) -> tuple[str, str]:
     """Return (full_cast_text, dialogue_hint) for a 1-based chapter.
 
     The hint carries the address rules for EVERY character (always lines)
-    plus the phase lines active for this chapter; it is inserted right
+    plus the phase lines and active @pov for this chapter; it is inserted right
     before each dialogue block so even small models follow it.
     """
     lines = list(always)
@@ -1083,6 +1134,12 @@ def cast_for_chapter(always: list, phases: list, chapter_no: int) -> tuple[str, 
         if start <= chapter_no <= end:
             lines.append(text)
             hints.append(text)
+    if povs:
+        for start, end, pov_text in povs:
+            if start <= chapter_no <= end:
+                pov_line = f"POV nhân vật: {pov_text}"
+                lines.append(pov_line)
+                hints.append(pov_line)
     full = "\n".join(lines) + ("\n" if lines else "")
     hint = " ".join(hints)
     return full, hint
@@ -1092,9 +1149,40 @@ HINT_PREFIX = "[HƯỚNG DẪN XƯNG HÔ: "
 HINT_SUFFIX = "] "
 
 
+def translate_img_attrs(soup: BeautifulSoup, model: str, system: str, fallback_system: str,
+                        temperature: float, max_tokens: int, timeout: int, retries: int,
+                        num_ctx: int, provider: str, openrouter_delay: float = 0.0) -> int:
+    """Extract and translate meaningful image alt and title attributes in the document."""
+    imgs = soup.find_all("img")
+    targets = []
+    for img in imgs:
+        for attr in ("alt", "title"):
+            val = (img.get(attr) or "").strip()
+            if val and not val.startswith(("http://", "https://", "data:", "../", "./")) and not any(val.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".avif")):
+                targets.append((img, attr, val))
+    if not targets:
+        return 0
+    sources = [val for _img, _attr, val in targets]
+    translations = translate_chunk(
+        model, system, fallback_system, sources, temperature, max_tokens,
+        timeout, retries, num_ctx, provider, openrouter_delay
+    )
+    count = 0
+    for (img, attr, _val), trans in zip(targets, translations):
+        if trans and trans.strip():
+            img[attr] = trans.strip()
+            count += 1
+    return count
+
+
 def translate_document(book, doc_name, args, glossary_text, cast_text, cast_hint, instructions_text=""):
     html = book["entries"][doc_name].decode("utf-8", errors="replace")
     soup = BeautifulSoup(html, "html.parser")
+
+    # Clean ruby/furigana bloat on Japanese/Chinese sources before extracting blocks
+    if getattr(args, "src", None) in ("ja", "zh"):
+        strip_furigana(soup)
+
     blocks = list(iter_blocks(soup))
     if not blocks:
         return None
@@ -1125,10 +1213,16 @@ def translate_document(book, doc_name, args, glossary_text, cast_text, cast_hint
             translated = re.sub(re.escape(HINT_PREFIX) + r"[^\]]*" + re.escape(HINT_SUFFIX), "", translated)
             restored_html, ok = restore_sentinels(translated)
             if not ok:
-                restored_html = TOKEN_OPEN_RE.sub("", translated).replace(SENTINEL_CLOSE, "")
+                restored_html = re.sub(r"\[\[/?[a-z]+[^\]]*\]\]", "", translated).replace("[[", "").replace("]]", "")
             for child in list(block.contents):
                 child.extract()
             block.extend(sanitize_inner(restored_html))
+
+    # Translate image alt/title captions if any
+    translate_img_attrs(soup, args.model, system, fallback_system, args.temperature,
+                        args.max_tokens, args.timeout, args.retries, args.num_ctx,
+                        getattr(args, "provider", "ollama"),
+                        getattr(args, "openrouter_delay", 0.0))
 
     new_html = str(soup)
 
@@ -1145,21 +1239,23 @@ def translate_document(book, doc_name, args, glossary_text, cast_text, cast_hint
 # volume. Kept in Vietnamese to match the translation workflow's QA language.
 QA_SYSTEM_PROMPT = (
     "Bạn là chuyên gia QA/QC biên tập tiểu thuyết dịch. Người dùng gửi cặp "
-    "SOURCE (ngôn ngữ gốc) và DST (bản dịch tiếng Việt) của MỘT CHƯƠNG. "
-    "Kiểm tra kỹ bản dịch và liệt kê mọi lỗi tìm thấy, mỗi lỗi một dòng theo "
-    "định dạng:\n"
-    "- [NẶNG|NHẸ] <loại lỗi>: <câu gốc | câu dịch> - <mô tả ngắn>\n\n"
-    "Quét theo thứ tự ưu tiên:\n"
-    "1. Lệnh/đoạn prompt lọt vào bản dịch (vd \"[HƯỚNG DẪN XƯNG HÔ...]\", "
-    "\"Dưới đây là bản dịch...\")\n"
-    "2. Câu chữ gốc còn sót chưa dịch\n"
-    "3. Tên riêng/thuật ngữ sai hoặc không nhất quán với GLOSSARY (nếu có)\n"
-    "4. Xưng hô sai với CAST (nếu có): POV phải xưng \"tôi/ta\", vai vế gọi đúng\n"
-    "5. Hallucination: chi tiết không có trong SOURCE\n"
-    "6. Sai nghĩa rõ ràng so với SOURCE\n"
-    "7. Văn phong dịch máy: word-by-word, câu bị động rườm rà\n\n"
-    "Nếu không có lỗi, chỉ trả về đúng dòng: KHÔNG CÓ LỖI\n"
-    "KHÔNG sửa lại bản dịch, KHÔNG giải thích thêm, chỉ báo cáo."
+    "SOURCE (ngôn ngữ gốc) và DST (bản dịch tiếng Việt) của MỘT CHƯƠNG.\n"
+    "Kiểm tra BẢN DỊCH (DST) và trả về DUY NHẤT một JSON array chứa danh sách các lỗi tìm thấy:\n"
+    "[\n"
+    "  {\n"
+    "    \"severity\": \"HIGH\" | \"LOW\",\n"
+    "    \"type\": \"LEAK\" | \"UNTRANSLATED\" | \"GLOSSARY\" | \"PRONOUN\" | \"HALLUCINATION\" | \"MISTRANSLATION\" | \"STYLE\",\n"
+    "    \"src\": \"câu gốc\",\n"
+    "    \"dst\": \"câu dịch bị lỗi\",\n"
+    "    \"detail\": \"mô tả ngắn về lỗi\"\n"
+    "  }\n"
+    "]\n\n"
+    "Nếu bản dịch chuẩn xác và không có lỗi nào, trả về đúng JSON array rỗng: []\n\n"
+    "CÁC TÀI LIỆU THAM CHIẾU (GLOSSARY, CAST, INSTRUCTIONS nếu có) chỉ dùng "
+    "để kiểm tra BẢN DỊCH (DST). SOURCE là để đối chiếu nghĩa — KHÔNG dùng "
+    "glossary/cast để kiểm tra SOURCE. Khi DST đã đúng theo glossary/cast "
+    "thì đó KHÔNG phải là lỗi, bất kể SOURCE viết gì.\n"
+    "Chỉ trả về JSON array, KHÔNG giải thích thêm, KHÔNG dùng markdown fence."
 )
 
 
@@ -1171,7 +1267,7 @@ def qa_review_document(src_text: str, dst_text: str, glossary: str, cast: str,
 
     Uses the same backend/model as the translation so the reviewer sees the
     chapter with the same context; temperature is lowered for stable verdicts.
-    Long chapters are capped so one review stays in a single request.
+    Returns structured JSON array string. Long chapters are capped.
     """
     def cap(text: str) -> str:
         return text if len(text) <= 50000 else text[:50000] + "\n...(truncated)"
@@ -1183,9 +1279,12 @@ def qa_review_document(src_text: str, dst_text: str, glossary: str, cast: str,
         user += "\n\nCAST:\n" + cast
     if instructions:
         user += "\n\nINSTRUCTIONS:\n" + instructions
-    return translate(model, QA_SYSTEM_PROMPT, user, 0.1, min(max_tokens, 8000),
-                     timeout, json_mode=False, num_ctx=num_ctx,
+    resp = translate(model, QA_SYSTEM_PROMPT, user, 0.1, min(max_tokens, 8000),
+                     timeout, json_mode=True, num_ctx=num_ctx,
                      provider=provider, openrouter_delay=openrouter_delay)
+    if resp.startswith("```"):
+        resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
+    return resp.strip()
 
 
 def main():
@@ -1311,10 +1410,10 @@ def main():
                 if line.strip() and not line.lstrip().startswith("#")
             )
 
-    cast_always, cast_phases = [], []
+    cast_always, cast_phases, cast_povs = [], [], []
     if args.cast:
         with open(args.cast, encoding="utf-8") as f:
-            cast_always, cast_phases = parse_cast(f.read())
+            cast_always, cast_phases, cast_povs = parse_cast(f.read())
     cast_text = "\n".join(cast_always) + ("\n" if cast_always else "")
 
     instructions_text = ""
@@ -1351,7 +1450,7 @@ def main():
     def _translate_one(doc, i):
         tb = time.time()
         try:
-            cast_text, cast_hint = cast_for_chapter(cast_always, cast_phases, i)
+            cast_text, cast_hint = cast_for_chapter(cast_always, cast_phases, i, cast_povs)
             new_html = translate_document(book, doc, args, glossary_text, cast_text, cast_hint, instructions_text)
         except Exception as e:
             with print_lock:
@@ -1360,8 +1459,9 @@ def main():
         # QA is best-effort: a review failure must never fail the chapter that
         # already translated successfully (its cache file is already written).
         if new_html is not None and args.qa_chapter and args.cache_dir and not args.no_cache:
-            qa_path = os.path.join(args.cache_dir, doc.replace("/", "__") + ".qa.md")
-            if not os.path.exists(qa_path):
+            qa_path_json = os.path.join(args.cache_dir, doc.replace("/", "__") + ".qa.json")
+            qa_path_md = os.path.join(args.cache_dir, doc.replace("/", "__") + ".qa.md")
+            if not os.path.exists(qa_path_json) and not os.path.exists(qa_path_md):
                 try:
                     src_soup = BeautifulSoup(book["entries"][doc].decode("utf-8", errors="replace"),
                                              "html.parser")
@@ -1370,7 +1470,7 @@ def main():
                         glossary_text, cast_text, instructions_text, args.model,
                         args.temperature, args.max_tokens, args.timeout, args.num_ctx,
                         args.provider, args.openrouter_delay)
-                    with open(qa_path, "w", encoding="utf-8") as f:
+                    with open(qa_path_json, "w", encoding="utf-8") as f:
                         f.write(report + "\n")
                     with print_lock:
                         print(f"  [{i}/{total}] {doc}: QA written ({(time.time()-tb):.1f}s)")
@@ -1614,14 +1714,18 @@ def run_self_test() -> int:
           and "PROJECT INSTRUCTIONS" not in system_prompt("en", "vi", "", "", False)
           and "lighthearted" in system_prompt("en", "vi", "", "", False, "Tone: lighthearted."))
 
-    always, phases = parse_cast("# c\nA\tx\n@ch1-3\told\n@ch4+\tnew\n@ch7\tsingle\n")
-    check("cast parse", len(always) == 1 and len(phases) == 3)
-    full1, hint1 = cast_for_chapter(always, phases, 1)
-    full4, hint4 = cast_for_chapter(always, phases, 4)
-    full7, hint7 = cast_for_chapter(always, phases, 7)
-    check("cast timeline",
-          "old" in full1 and "A\tx" in hint1
-          and "new" in full4 and "A\tx" in hint4
+    ruby_html = "<ruby>文<rt>ふみ</rt><rp>(</rp></ruby>字"
+    stripped_soup = strip_furigana(ruby_html)
+    check("strip furigana", "ふみ" not in str(stripped_soup) and "文字" in str(stripped_soup))
+
+    always, phases, povs = parse_cast("# c\nA\tx\n@ch1-3\told\n@ch4+\tnew\n@ch7\tsingle\n@pov ch1-3: Kazuma (xưng tôi)\n")
+    check("cast parse with @pov", len(always) == 1 and len(phases) == 3 and len(povs) == 1)
+    full1, hint1 = cast_for_chapter(always, phases, 1, povs)
+    full4, hint4 = cast_for_chapter(always, phases, 4, povs)
+    full7, hint7 = cast_for_chapter(always, phases, 7, povs)
+    check("cast timeline and pov",
+          "old" in full1 and "A\tx" in hint1 and "Kazuma" in hint1
+          and "new" in full4 and "A\tx" in hint4 and "Kazuma" not in hint4
           and "single" in full7 and "A\tx" in hint7
           and "old" not in full4 and "new" not in full1)
 

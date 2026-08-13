@@ -260,7 +260,7 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 | `--cast` | - | File cast / timeline xưng hô |
 | `--instructions` | - | File luật dịch chung cho cả bộ |
 | `--openrouter-delay` | 1.0 | Giãn cách giữa các request OpenRouter (giây) |
-| `--or-provider` | `CoreWeave` | Khoá cứng endpoint provider trên OpenRouter (chỉ gọi host này, không fallback host khác) |
+| `--or-provider` | `StreamLake` | Khoá cứng endpoint provider trên OpenRouter (chỉ gọi host này, không fallback host khác) |
 | `--no-or-lock` | - | Tắt khoá endpoint: để OpenRouter tự route giữa các host (và khôi phục fallback cloud) |
 | `--no-qa-chapter` | - | Tắt QA tự động từng chương (mặc định bật) |
 | `--num-ctx` | 4096 | Context window; giữ ≤ 4096 khi VRAM nhỏ (Ollama) |
