@@ -48,7 +48,10 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 # reasoning is disabled in the payload (thinking burns the JSON answer budget).
 DEFAULT_OPENROUTER_MODEL = "deepseek/deepseek-v4-flash-0731"
 DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
-DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+# Official DeepSeek API: "deepseek-v4-flash" always serves the latest build
+# (currently the 0731 re-post-train). The legacy "deepseek-chat" name maps to
+# it today but is scheduled for removal, so never use it.
+DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-flash"
 # OpenRouter endpoint-provider lock: only this provider is used and endpoint
 # fallback is forbidden, so a mid-run provider swap can never change
 # context/quality. Default "StreamLake" (JSON round-trip compatible, 60 tps
@@ -872,7 +875,12 @@ def translate(model: str, system: str, user: str, temperature: float, max_tokens
 
 def _deepseek_payload(model: str, system: str, user: str, temperature: float,
                       max_tokens: int, json_mode: bool) -> dict:
-    """Build the DeepSeek API request body."""
+    """Build the DeepSeek API request body.
+
+    Thinking mode is ENABLED by default on the official API and would burn the
+    output budget on chain-of-thought (and can leave content empty), so it is
+    pinned off explicitly, same as OpenRouter's reasoning.enabled=false.
+    """
     payload = {
         "model": model,
         "messages": [
@@ -881,6 +889,10 @@ def _deepseek_payload(model: str, system: str, user: str, temperature: float,
         ],
         "temperature": temperature,
         "max_tokens": min(max_tokens, 8192),
+        "thinking": {"type": "disabled"},
+        "top_p": 0.88,
+        "frequency_penalty": 0.05,
+        "presence_penalty": 0.0,
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}

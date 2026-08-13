@@ -21,14 +21,15 @@ giữ nguyên cấu trúc EPUB và cache từng chương. Generic: không hardco
 
 ## 2. Backends / provider
 
-Script có 2 backend qua giao diện `translate(...)`: OpenRouter (cloud, mặc
-định) và Ollama (local). OpenRouter là backend cloud DUY NHẤT — không có
-failover giữa các backend; nếu lỗi, script báo rõ và dừng. **Ollama KHÔNG bao
-giờ tự fallback** — chỉ chạy khi `--provider ollama`.
+Script có 3 backend qua giao diện `translate(...)`: OpenRouter (cloud, mặc
+định), DeepSeek official API (cloud, `--provider deepseek`) và Ollama (local).
+KHÔNG có failover giữa các backend — nếu lỗi, script báo rõ và dừng.
+**Ollama KHÔNG bao giờ tự fallback** — chỉ chạy khi `--provider ollama`.
 
 | provider     | API            | Dùng khi                          | Ghi chú |
 |--------------|----------------|-----------------------------------|---------|
 | `openrouter` | OpenAI-compat  | `OPENROUTER_API_KEY_n` trong `.env` | mặc định |
+| `deepseek`   | OpenAI-compat  | `DEEPSEEK_API_KEY_n` trong `.env` | API chính chủ (api.deepseek.com) |
 | `ollama`     | localhost:11434| chỉ khi user yêu cầu `--provider ollama` | không bao giờ tự fallback |
 
 OpenRouter nhận nhiều key (`_1`, `_2`...) qua `_collect_env_keys`; gặp 429 thì
@@ -44,16 +45,20 @@ collection + rotation, (3) hàm `_translate_<name>()`, (4) nhánh trong
 ### Model mặc định
 
 - `DEFAULT_OPENROUTER_MODEL = "deepseek/deepseek-v4-flash-0731"`,
+  `DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-flash"` (official API luôn serve bản
+  mới nhất = 0731; không dùng tên cũ `deepseek-chat`),
   Ollama `gemma4:e4b` — các hằng số ở đầu file.
 - OpenRouter bị **khoá cứng endpoint** mặc định (`OPENROUTER_LOCK`):
-  chỉ gọi host `CoreWeave`, `allow_fallbacks: false` — không bao giờ có provider
-  swap giữa chừng làm đổi context/quality. `--or-provider` đổi host,
+  chỉ gọi host `StreamLake`, `allow_fallbacks: false` — không bao giờ có
+  provider swap giữa chừng làm đổi context/quality. `--or-provider` đổi host,
   `--no-or-lock` tắt. Lưu ý: host DeepSeek official
   là host duy nhất đảm bảo chạy đúng build 0731 (các host khác có thể chạy bản
   preview cũ).
 - Model nào bật thinking theo mặc định thì payload phải gửi
-  `"reasoning": {"enabled": False}` để tắt (đã có sẵn trong
-  `_openrouter_payload`). Lý do: model "Thinking" có thể trả content rỗng.
+  `"reasoning": {"enabled": False}` (OpenRouter) hoặc
+  `"thinking": {"type": "disabled"}` (DeepSeek official) để tắt — đã có sẵn
+  trong `_openrouter_payload`/`_deepseek_payload`. Lý do: model "Thinking" có
+  thể trả content rỗng.
 - Nếu đổi model: chọn từ list live `GET https://openrouter.ai/api/v1/models`,
   ưu tiên model ctx đủ lớn (>= 120K) và chất lượng dịch tốt.
 

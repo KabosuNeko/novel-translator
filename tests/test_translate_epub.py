@@ -525,17 +525,21 @@ class TestCompactJsonSchema(unittest.TestCase):
 
 class TestDeepSeekPayload(unittest.TestCase):
     def test_payload_structure_and_json_mode(self):
-        pl = te._deepseek_payload("deepseek-chat", "system prompt", "user prompt", 0.38, 12000, True)
-        self.assertEqual(pl["model"], "deepseek-chat")
+        pl = te._deepseek_payload("deepseek-v4-flash", "system prompt", "user prompt", 0.38, 12000, True)
+        self.assertEqual(pl["model"], "deepseek-v4-flash")
         self.assertEqual(pl["temperature"], 0.38)
         self.assertEqual(pl["max_tokens"], 8192)  # capped at 8192
         self.assertEqual(pl["response_format"], {"type": "json_object"})
+        self.assertEqual(pl["thinking"], {"type": "disabled"})  # reasoning off
+        self.assertEqual(pl["top_p"], 0.88)
+        self.assertEqual(pl["frequency_penalty"], 0.05)
+        self.assertEqual(pl["presence_penalty"], 0.0)
         self.assertEqual(len(pl["messages"]), 2)
         self.assertEqual(pl["messages"][0], {"role": "system", "content": "system prompt"})
         self.assertEqual(pl["messages"][1], {"role": "user", "content": "user prompt"})
 
     def test_payload_plain_mode(self):
-        pl = te._deepseek_payload("deepseek-chat", "s", "u", 0.38, 2000, False)
+        pl = te._deepseek_payload("deepseek-v4-flash", "s", "u", 0.38, 2000, False)
         self.assertNotIn("response_format", pl)
         self.assertEqual(pl["max_tokens"], 2000)
 
@@ -551,11 +555,11 @@ class TestDeepSeekProvider(unittest.TestCase):
         old = te._translate_deepseek
         te._translate_deepseek = fake_translate_deepseek
         try:
-            res = te.translate("deepseek-chat", "sys", "usr", 0.38, 4000, 60,
+            res = te.translate("deepseek-v4-flash", "sys", "usr", 0.38, 4000, 60,
                                json_mode=True, provider="deepseek", deepseek_delay=0.5)
             self.assertEqual(res, "Bản dịch DeepSeek")
             self.assertEqual(len(called), 1)
-            self.assertEqual(called[0], ("deepseek-chat", "sys", "usr", 0.38, 4000, True, 0.5))
+            self.assertEqual(called[0], ("deepseek-v4-flash", "sys", "usr", 0.38, 4000, True, 0.5))
         finally:
             te._translate_deepseek = old
 

@@ -11,11 +11,11 @@ Không hardcode theo series — trỏ vào bất kỳ file `.epub` nào là ch�
 | Provider     | Loại      | Ghi chú                                   |
 |--------------|-----------|-------------------------------------------|
 | `openrouter` | API cloud | Mặc định (không fallback sang backend khác) |
+| `deepseek`   | API cloud | API chính chủ DeepSeek (`api.deepseek.com`) |
 | `ollama`     | Local     | Chỉ chạy khi chỉ định `--provider ollama` |
 
-OpenRouter là backend cloud duy nhất. Nếu OpenRouter lỗi (hết quota, sự cố
-mạng...), script dừng và thông báo lỗi rõ ràng — không lặng lẽ chuyển sang
-backend khác. Các chương đã dịch vẫn được giữ trong cache.
+Script dừng và thông báo lỗi rõ ràng nếu provider đang chọn lỗi — không lặng
+lẽ chuyển sang backend khác. Các chương đã dịch vẫn được giữ trong cache.
 
 Ollama **không bao giờ tự fallback**: chỉ kích hoạt khi bạn chủ động chọn
 `--provider ollama`.
@@ -44,6 +44,9 @@ Sửa `.env`:
 ```dotenv
 # OpenRouter — https://openrouter.ai/settings/keys
 OPENROUTER_API_KEY_1=sk-or-...
+
+# DeepSeek official — https://platform.deepseek.com/api_keys
+DEEPSEEK_API_KEY_1=sk-...
 ```
 
 Khai báo được nhiều key (`_2`, `_3`, ...). Khi gặp lỗi 429 (hết quota), script
@@ -84,6 +87,7 @@ trong cache được tái sử dụng, không tốn token.
 
 ```bash
 .venv/bin/python translate_epub.py a.epub --provider openrouter  # mặc định
+.venv/bin/python translate_epub.py a.epub --provider deepseek    # API chính chủ DeepSeek
 .venv/bin/python translate_epub.py a.epub --provider ollama      # chỉ local
 ```
 
@@ -243,7 +247,7 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 | Cờ | Mặc định | Ý nghĩa |
 |----|----------|---------|
 | `--provider` | `openrouter` | Backend: `openrouter` (mặc định), `deepseek` (official API), hoặc `ollama` (local) |
-| `--model` | theo provider | Model: OR `deepseek/deepseek-v4-flash-0731`, DeepSeek `deepseek-chat`, Ollama `gemma4:e4b` |
+| `--model` | theo provider | Model: OR `deepseek/deepseek-v4-flash-0731`, DeepSeek `deepseek-v4-flash`, Ollama `gemma4:e4b` |
 | `--src` | từ metadata | Ngôn ngữ nguồn (`en`, `ja`, ...) |
 | `--dst` | `vi` | Ngôn ngữ đích |
 | `--out` | `<stem>_<dst>.epub` | Đường dẫn output riêng |
