@@ -432,7 +432,7 @@ class TestQaReview(unittest.TestCase):
 
         def fake_translate(model, system, user, temperature, max_tokens, timeout,
                            json_mode=False, num_ctx=4096, provider="openrouter",
-                           openrouter_delay=0.0):
+                           openrouter_delay=0.0, **kwargs):
             calls.append((system, user, temperature, max_tokens))
             return "KHÔNG CÓ LỖI"
 
@@ -458,7 +458,7 @@ class TestQaReview(unittest.TestCase):
 
         def fake_translate(model, system, user, temperature, max_tokens, timeout,
                            json_mode=False, num_ctx=4096, provider="openrouter",
-                           openrouter_delay=0.0):
+                           openrouter_delay=0.0, **kwargs):
             self.assertLessEqual(len(user), 50000 * 2 + 2000)
             self.assertIn("truncated", user)
             return "KHÔNG CÓ LỖI"
@@ -488,7 +488,7 @@ class TestImgAltTranslation(unittest.TestCase):
 
         def fake_translate(model, system, user, temperature, max_tokens, timeout,
                            json_mode=False, num_ctx=4096, provider="openrouter",
-                           openrouter_delay=0.0):
+                           openrouter_delay=0.0, **kwargs):
             return '{"t": ["Một hiệp sĩ dũng cảm", "Ảnh bìa"]}'
 
         old = te.translate
@@ -507,7 +507,7 @@ class TestCompactJsonSchema(unittest.TestCase):
     def test_translate_chunk_compact_json(self):
         def fake_translate(model, system, user, temperature, max_tokens, timeout,
                            json_mode=False, num_ctx=4096, provider="openrouter",
-                           openrouter_delay=0.0):
+                           openrouter_delay=0.0, **kwargs):
             req = json.loads(user)
             self.assertIn("b", req)
             self.assertEqual(req["b"], ["Hello", "World"])
@@ -521,6 +521,43 @@ class TestCompactJsonSchema(unittest.TestCase):
             self.assertEqual(out, ["Xin chào", "Thế giới"])
         finally:
             te.translate = old
+
+
+class TestDeepSeekPayload(unittest.TestCase):
+    def test_payload_structure_and_json_mode(self):
+        pl = te._deepseek_payload("deepseek-chat", "system prompt", "user prompt", 0.38, 12000, True)
+        self.assertEqual(pl["model"], "deepseek-chat")
+        self.assertEqual(pl["temperature"], 0.38)
+        self.assertEqual(pl["max_tokens"], 8192)  # capped at 8192
+        self.assertEqual(pl["response_format"], {"type": "json_object"})
+        self.assertEqual(len(pl["messages"]), 2)
+        self.assertEqual(pl["messages"][0], {"role": "system", "content": "system prompt"})
+        self.assertEqual(pl["messages"][1], {"role": "user", "content": "user prompt"})
+
+    def test_payload_plain_mode(self):
+        pl = te._deepseek_payload("deepseek-chat", "s", "u", 0.38, 2000, False)
+        self.assertNotIn("response_format", pl)
+        self.assertEqual(pl["max_tokens"], 2000)
+
+
+class TestDeepSeekProvider(unittest.TestCase):
+    def test_translate_routes_to_deepseek(self):
+        called = []
+
+        def fake_translate_deepseek(model, system, user, temperature, max_tokens, timeout, json_mode=False, delay=0.0):
+            called.append((model, system, user, temperature, max_tokens, json_mode, delay))
+            return "Bản dịch DeepSeek"
+
+        old = te._translate_deepseek
+        te._translate_deepseek = fake_translate_deepseek
+        try:
+            res = te.translate("deepseek-chat", "sys", "usr", 0.38, 4000, 60,
+                               json_mode=True, provider="deepseek", deepseek_delay=0.5)
+            self.assertEqual(res, "Bản dịch DeepSeek")
+            self.assertEqual(len(called), 1)
+            self.assertEqual(called[0], ("deepseek-chat", "sys", "usr", 0.38, 4000, True, 0.5))
+        finally:
+            te._translate_deepseek = old
 
 
 if __name__ == "__main__":

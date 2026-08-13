@@ -47,6 +47,8 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 # output cap 384K. "0731" beats the bare alias which tracks the older preview;
 # reasoning is disabled in the payload (thinking burns the JSON answer budget).
 DEFAULT_OPENROUTER_MODEL = "deepseek/deepseek-v4-flash-0731"
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
 # OpenRouter endpoint-provider lock: only this provider is used and endpoint
 # fallback is forbidden, so a mid-run provider swap can never change
 # context/quality. Default "StreamLake" (JSON round-trip compatible, 60 tps
@@ -125,6 +127,8 @@ def _collect_env_keys(prefix: str) -> list:
 
 OPENROUTER_KEYS = _collect_env_keys("OPENROUTER_API_KEY")
 _OPENROUTER_KEY_IDX = 0
+DEEPSEEK_KEYS = _collect_env_keys("DEEPSEEK_API_KEY")
+_DEEPSEEK_KEY_IDX = 0
 
 # --parallel translates chapters in threads; key selection/rotation is shared
 # global state, so it must be atomic to avoid two threads using the same key.
@@ -148,6 +152,25 @@ def _rotate_openrouter_key() -> None:
     global _OPENROUTER_KEY_IDX
     with _KEY_LOCK:
         _OPENROUTER_KEY_IDX += 1
+
+
+def _deepseek_key() -> str:
+    global _DEEPSEEK_KEY_IDX
+    with _KEY_LOCK:
+        if not DEEPSEEK_KEYS:
+            raise RuntimeError(
+                "DEEPSEEK_API_KEY is not set. Add it to .env as DEEPSEEK_API_KEY=... "
+                "(get one at https://platform.deepseek.com/api_keys)"
+            )
+        if _DEEPSEEK_KEY_IDX >= len(DEEPSEEK_KEYS):
+            _DEEPSEEK_KEY_IDX = 0
+        return DEEPSEEK_KEYS[_DEEPSEEK_KEY_IDX]
+
+
+def _rotate_deepseek_key() -> None:
+    global _DEEPSEEK_KEY_IDX
+    with _KEY_LOCK:
+        _DEEPSEEK_KEY_IDX += 1
 
 INLINE_TAGS = ("a", "i", "em", "b", "strong", "u", "sup", "sub", "ruby", "rt", "rp", "span", "code")
 KEEP_ATTRS = {
@@ -813,31 +836,110 @@ class BackendRequest(RuntimeError):
 
 
 def _cloud_chain(provider: str, delays: dict) -> list[tuple[str, float]]:
-    """Cloud providers to try for a requested provider (openrouter only).
+    """Cloud providers to try for a requested provider (openrouter or deepseek).
 
-    OpenRouter is the only cloud backend; Ollama is handled by the caller.
-    `delays` maps provider name to its pacing delay.
+    Ollama is handled by the caller. `delays` maps provider name to its pacing delay.
     """
+    if provider == "deepseek":
+        return [("deepseek", delays.get("deepseek", 0.0))]
     return [("openrouter", delays.get("openrouter", 0.0))]
 
 
 def translate(model: str, system: str, user: str, temperature: float, max_tokens: int,
               timeout: int, json_mode: bool = False, num_ctx: int = 4096,
               provider: str = DEFAULT_PROVIDER,
-              openrouter_delay: float = 0.0) -> str:
-    """Translate a single prompt via OpenRouter, or locally with Ollama.
+              openrouter_delay: float = 0.0,
+              deepseek_delay: float = 0.0) -> str:
+    """Translate a single prompt via OpenRouter, DeepSeek API, or locally with Ollama.
 
     The local Ollama model is NEVER an automatic fallback — it runs only when
-    provider=='ollama' is requested. OpenRouter is the only cloud backend.
+    provider=='ollama' is requested.
     """
     if provider == "ollama":
         return _translate_ollama(model=model, system=system, user=user,
                                  temperature=temperature, max_tokens=max_tokens,
                                  timeout=timeout, json_mode=json_mode, num_ctx=num_ctx)
+    if provider == "deepseek":
+        return _translate_deepseek(model=model, system=system, user=user,
+                                   temperature=temperature, max_tokens=max_tokens,
+                                   timeout=timeout, json_mode=json_mode,
+                                   delay=deepseek_delay)
     return _translate_openrouter(model=model, system=system, user=user,
                                  temperature=temperature, max_tokens=max_tokens,
                                  timeout=timeout, json_mode=json_mode,
                                  delay=openrouter_delay)
+
+
+def _deepseek_payload(model: str, system: str, user: str, temperature: float,
+                      max_tokens: int, json_mode: bool) -> dict:
+    """Build the DeepSeek API request body."""
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "temperature": temperature,
+        "max_tokens": min(max_tokens, 8192),
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    return payload
+
+
+def _translate_deepseek(model: str, system: str, user: str, temperature: float,
+                        max_tokens: int, timeout: int, json_mode: bool = False,
+                        delay: float = 0.0) -> str:
+    """Call DeepSeek official API (https://api.deepseek.com)."""
+    last_err = None
+    nkeys = max(1, len(DEEPSEEK_KEYS))
+    for _ in range(3):
+        for _ in range(nkeys):
+            if delay:
+                time.sleep(delay)
+            key = _deepseek_key()
+            _rotate_deepseek_key()
+            payload = _deepseek_payload(model, system, user, temperature,
+                                        max_tokens, json_mode)
+            req = urllib.request.Request(
+                DEEPSEEK_URL,
+                data=json.dumps(payload).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer " + key,
+                    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Mozilla/5.0",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    data = json.loads(resp.read().decode())
+                return data["choices"][0]["message"]["content"]
+            except urllib.error.HTTPError as e:
+                body = e.read().decode(errors="replace")
+                try:
+                    err_msg = json.loads(body).get("error", {}).get("message", "")
+                except Exception:
+                    err_msg = ""
+                if e.code == 429:
+                    last_err = BackendRequest(f"DeepSeek rate limit (429): {err_msg[:200]}")
+                    if "balance" in err_msg.lower() or "quota" in err_msg.lower():
+                        raise BackendRequest(last_err.args[0] + " (insufficient balance/quota)")
+                    retry_header = e.headers.get("Retry-After") if hasattr(e, "headers") and e.headers else None
+                    retry_sec = 10
+                    if retry_header:
+                        try:
+                            retry_sec = int(float(retry_header))
+                        except (ValueError, TypeError):
+                            retry_sec = 10
+                    time.sleep(min(max(1, retry_sec), 120))
+                    continue
+                if e.code in (500, 502, 503):
+                    raise BackendRequest(f"DeepSeek backend error ({e.code}): {err_msg[:200]}")
+                raise RuntimeError(f"DeepSeek HTTP {e.code}: {err_msg or body[:300]}") from e
+            except urllib.error.URLError as e:
+                raise ServerError(str(e)) from e
+        time.sleep(2)
+    raise last_err if last_err is not None else BackendRequest("DeepSeek: all keys failed")
 
 
 def _translate_ollama(model: str, system: str, user: str, temperature: float, max_tokens: int,
@@ -1027,7 +1129,7 @@ def system_prompt(src: str, dst: str, glossary: str, cast: str, json_mode: bool,
     return base
 
 
-def translate_chunk(model, system, fallback_system, sources, temperature, max_tokens, timeout, retries, num_ctx, provider="ollama", openrouter_delay=0.0):
+def translate_chunk(model, system, fallback_system, sources, temperature, max_tokens, timeout, retries, num_ctx, provider="ollama", openrouter_delay=0.0, deepseek_delay=0.0):
     """Translate a list of source strings; returns the same-length list.
 
     Uses a compact JSON round-trip ({"b": [...]}) -> ({"t": [...]}) so block
@@ -1043,7 +1145,8 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
                              temperature=temperature, max_tokens=max_tokens,
                              timeout=timeout, json_mode=True, num_ctx=num_ctx,
                              provider=provider,
-                             openrouter_delay=openrouter_delay)
+                             openrouter_delay=openrouter_delay,
+                             deepseek_delay=deepseek_delay)
             # Some models (e.g. deepseek-v3.2) wrap JSON answers in a ```json
             # code fence; strip it or json.loads fails at the first backtick.
             if resp.startswith("```"):
@@ -1083,7 +1186,8 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
             resp = translate(model=model, system=fallback_system, user=s,
                              temperature=temperature, max_tokens=max_tokens,
                              timeout=timeout, num_ctx=num_ctx, provider=provider,
-                             openrouter_delay=openrouter_delay).strip()
+                             openrouter_delay=openrouter_delay,
+                             deepseek_delay=deepseek_delay).strip()
             if resp.startswith("```"):
                 resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
             out.append(resp)
@@ -1151,7 +1255,8 @@ HINT_SUFFIX = "] "
 
 def translate_img_attrs(soup: BeautifulSoup, model: str, system: str, fallback_system: str,
                         temperature: float, max_tokens: int, timeout: int, retries: int,
-                        num_ctx: int, provider: str, openrouter_delay: float = 0.0) -> int:
+                        num_ctx: int, provider: str, openrouter_delay: float = 0.0,
+                        deepseek_delay: float = 0.0) -> int:
     """Extract and translate meaningful image alt and title attributes in the document."""
     imgs = soup.find_all("img")
     targets = []
@@ -1165,7 +1270,7 @@ def translate_img_attrs(soup: BeautifulSoup, model: str, system: str, fallback_s
     sources = [val for _img, _attr, val in targets]
     translations = translate_chunk(
         model, system, fallback_system, sources, temperature, max_tokens,
-        timeout, retries, num_ctx, provider, openrouter_delay
+        timeout, retries, num_ctx, provider, openrouter_delay, deepseek_delay
     )
     count = 0
     for (img, attr, _val), trans in zip(targets, translations):
@@ -1208,6 +1313,7 @@ def translate_document(book, doc_name, args, glossary_text, cast_text, cast_hint
             args.max_tokens, args.timeout, args.retries, args.num_ctx,
             getattr(args, "provider", "ollama"),
             getattr(args, "openrouter_delay", 0.0),
+            getattr(args, "deepseek_delay", 0.0),
         )
         for block, translated in zip(chunk, translations):
             translated = re.sub(re.escape(HINT_PREFIX) + r"[^\]]*" + re.escape(HINT_SUFFIX), "", translated)
@@ -1222,7 +1328,8 @@ def translate_document(book, doc_name, args, glossary_text, cast_text, cast_hint
     translate_img_attrs(soup, args.model, system, fallback_system, args.temperature,
                         args.max_tokens, args.timeout, args.retries, args.num_ctx,
                         getattr(args, "provider", "ollama"),
-                        getattr(args, "openrouter_delay", 0.0))
+                        getattr(args, "openrouter_delay", 0.0),
+                        getattr(args, "deepseek_delay", 0.0))
 
     new_html = str(soup)
 
@@ -1262,7 +1369,8 @@ QA_SYSTEM_PROMPT = (
 def qa_review_document(src_text: str, dst_text: str, glossary: str, cast: str,
                        instructions: str, model: str, temperature: float,
                        max_tokens: int, timeout: int, num_ctx: int,
-                       provider: str, openrouter_delay: float = 0.0) -> str:
+                       provider: str, openrouter_delay: float = 0.0,
+                       deepseek_delay: float = 0.0) -> str:
     """Ask the running LLM to QA-review one freshly translated chapter.
 
     Uses the same backend/model as the translation so the reviewer sees the
@@ -1281,7 +1389,8 @@ def qa_review_document(src_text: str, dst_text: str, glossary: str, cast: str,
         user += "\n\nINSTRUCTIONS:\n" + instructions
     resp = translate(model, QA_SYSTEM_PROMPT, user, 0.1, min(max_tokens, 8000),
                      timeout, json_mode=True, num_ctx=num_ctx,
-                     provider=provider, openrouter_delay=openrouter_delay)
+                     provider=provider, openrouter_delay=openrouter_delay,
+                     deepseek_delay=deepseek_delay)
     if resp.startswith("```"):
         resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
     return resp.strip()
@@ -1293,11 +1402,13 @@ def main():
     p.add_argument("--text", help="translate a single string to stdout and exit")
     p.add_argument("--src", default=None, help="source language code (default: from EPUB metadata, or 'en')")
     p.add_argument("--dst", default="vi", help="target language code (default: vi)")
-    p.add_argument("--model", default=None, help=f"model name (default: {DEFAULT_OPENROUTER_MODEL} for openrouter, {DEFAULT_MODEL} for ollama)")
-    p.add_argument("--provider", default=DEFAULT_PROVIDER, choices=["ollama", "openrouter"],
-                   help="backend: openrouter (default, key from .env) or ollama (local)")
+    p.add_argument("--model", default=None, help=f"model name (default: {DEFAULT_OPENROUTER_MODEL} for openrouter, {DEFAULT_DEEPSEEK_MODEL} for deepseek, {DEFAULT_MODEL} for ollama)")
+    p.add_argument("--provider", default=DEFAULT_PROVIDER, choices=["ollama", "openrouter", "deepseek"],
+                   help="backend: openrouter (default, key from .env), deepseek (official API), or ollama (local)")
     p.add_argument("--openrouter-delay", type=float, default=1,
                    help="seconds to pace OpenRouter requests (default: 1.0; paid keys have no daily cap)")
+    p.add_argument("--deepseek-delay", type=float, default=0.0,
+                   help="seconds to pace DeepSeek requests (default: 0.0)")
     p.add_argument("--glossary", default=None, help="glossary file: lines 'term<TAB>translation', '#' comments")
     p.add_argument("--cast", default=None, help="cast file: one line per character, 'name<TAB>role + address terms used for/with them', '#' comments")
     p.add_argument("--instructions", default=None, help="instructions file: project-wide translation rules (tone, terminology, naming, P.O.V.) added to the system prompt, '#' comments")
@@ -1340,6 +1451,8 @@ def main():
     if args.model is None:
         if args.provider == "openrouter":
             args.model = DEFAULT_OPENROUTER_MODEL
+        elif args.provider == "deepseek":
+            args.model = DEFAULT_DEEPSEEK_MODEL
         else:
             args.model = DEFAULT_MODEL
 
@@ -1362,6 +1475,7 @@ def main():
                                  args.temperature, args.max_tokens, args.timeout,
                                  args.glossary, args.cast, args.num_ctx,
                                  args.provider, openrouter_delay=args.openrouter_delay,
+                                 deepseek_delay=args.deepseek_delay,
                                  instructions=args.instructions))
 
     if not args.input:
@@ -1469,7 +1583,8 @@ def main():
                         src_soup.get_text("\n"), BeautifulSoup(new_html, "html.parser").get_text("\n"),
                         glossary_text, cast_text, instructions_text, args.model,
                         args.temperature, args.max_tokens, args.timeout, args.num_ctx,
-                        args.provider, args.openrouter_delay)
+                        args.provider, getattr(args, "openrouter_delay", 0.0),
+                        getattr(args, "deepseek_delay", 0.0))
                     with open(qa_path_json, "w", encoding="utf-8") as f:
                         f.write(report + "\n")
                     with print_lock:
@@ -1515,7 +1630,7 @@ def main():
         sys.exit(1)
 
 
-def translate_text(text, src, dst, model, temperature, max_tokens, timeout, glossary, cast, num_ctx, provider="ollama", openrouter_delay=0.0, instructions=None):
+def translate_text(text, src, dst, model, temperature, max_tokens, timeout, glossary, cast, num_ctx, provider="ollama", openrouter_delay=0.0, deepseek_delay=0.0, instructions=None):
     gl = ""
     if glossary:
         with open(glossary, encoding="utf-8") as f:
@@ -1540,10 +1655,10 @@ def translate_text(text, src, dst, model, temperature, max_tokens, timeout, glos
         print(translate(model=model, system=system_prompt(src, dst, gl, ct, json_mode=False, instructions=ins),
                         user=text, temperature=temperature, max_tokens=max_tokens,
                         timeout=timeout, num_ctx=num_ctx, provider=provider,
-                        openrouter_delay=openrouter_delay))
+                        openrouter_delay=openrouter_delay, deepseek_delay=deepseek_delay))
         return 0
     except ServerError as e:
-        if provider == "openrouter":
+        if provider in ("openrouter", "deepseek"):
             sys.stderr.write(f"Remote API unreachable ({e})\n")
         else:
             sys.stderr.write(f"Ollama server not running. Start it with: ollama serve ({e})\n")
@@ -1588,7 +1703,8 @@ def build_glossary(book: dict, args) -> list:
             return translate(model=args.model, system=sys_prompt, user=user,
                              temperature=args.temperature, max_tokens=args.max_tokens,
                              timeout=args.timeout, json_mode=False, num_ctx=args.num_ctx,
-                             provider=args.provider, openrouter_delay=args.openrouter_delay)
+                             provider=args.provider, openrouter_delay=getattr(args, "openrouter_delay", 0.0),
+                             deepseek_delay=getattr(args, "deepseek_delay", 0.0))
         except ServerError as e:
             print(f"  [warn] glossary call failed: {e}", file=sys.stderr)
             return ""
@@ -1734,6 +1850,11 @@ def run_self_test() -> int:
           pl["top_p"] == 0.88 and pl["frequency_penalty"] == 0.05
           and pl["presence_penalty"] == 0.0 and pl["reasoning"] == {"enabled": False}
           and pl["provider"] == {"order": [OPENROUTER_PROVIDER], "allow_fallbacks": False})
+
+    d_pl = _deepseek_payload("deepseek-chat", "s", "u", 0.38, 200, True)
+    check("deepseek payload: json mode + max tokens",
+          d_pl["model"] == "deepseek-chat" and d_pl["response_format"] == {"type": "json_object"}
+          and d_pl["max_tokens"] == 200)
 
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:

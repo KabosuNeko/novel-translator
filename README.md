@@ -242,8 +242,8 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 
 | Cờ | Mặc định | Ý nghĩa |
 |----|----------|---------|
-| `--provider` | `openrouter` | Backend: `openrouter` (mặc định) hoặc `ollama` (local) |
-| `--model` | theo provider | Model: OR `deepseek/deepseek-v4-flash-0731`, Ollama `gemma4:e4b` |
+| `--provider` | `openrouter` | Backend: `openrouter` (mặc định), `deepseek` (official API), hoặc `ollama` (local) |
+| `--model` | theo provider | Model: OR `deepseek/deepseek-v4-flash-0731`, DeepSeek `deepseek-chat`, Ollama `gemma4:e4b` |
 | `--src` | từ metadata | Ngôn ngữ nguồn (`en`, `ja`, ...) |
 | `--dst` | `vi` | Ngôn ngữ đích |
 | `--out` | `<stem>_<dst>.epub` | Đường dẫn output riêng |
@@ -260,6 +260,7 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 | `--cast` | - | File cast / timeline xưng hô |
 | `--instructions` | - | File luật dịch chung cho cả bộ |
 | `--openrouter-delay` | 1.0 | Giãn cách giữa các request OpenRouter (giây) |
+| `--deepseek-delay` | 0.0 | Giãn cách giữa các request DeepSeek (giây) |
 | `--or-provider` | `StreamLake` | Khoá cứng endpoint provider trên OpenRouter (chỉ gọi host này, không fallback host khác) |
 | `--no-or-lock` | - | Tắt khoá endpoint: để OpenRouter tự route giữa các host (và khôi phục fallback cloud) |
 | `--no-qa-chapter` | - | Tắt QA tự động từng chương (mặc định bật) |
