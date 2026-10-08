@@ -1,166 +1,43 @@
 # ==============================================================================
-# META-PROMPT: AI AGENT AUTO-GENERATOR FOR 'INSTRUCTIONS.TXT'
-# Mục tiêu: Agent sẽ phân tích thông tin tác phẩm được cung cấp và TỰ ĐỘNG TẠO
-# ra file 'instructions.txt' chuẩn — file này được nối vào system prompt của
-# MỌI chương khi dịch (script: --instructions examples/instructions.txt).
+# instructions.txt — LUẬT DỊCH CHUNG CHO CẢ BỘ (mẫu dùng được ngay)
+# ==============================================================================
+# File này được nối vào system prompt của MỌI chunk khi dịch (--instructions,
+# hoặc tự nạp nếu bạn đặt tên instructions.txt cạnh EPUB).
+#   * Dòng bắt đầu bằng "#" là comment, KHÔNG tốn token (script bỏ qua).
+#   * Sửa theo bộ truyện của bạn: thể loại, tone, quy ước thuật ngữ.
+#   * Không hardcode tên nhân vật ở đây — tên riêng để trong glossary.txt và
+#     xưng hô để trong cast.txt.
+# Muốn agent tự soạn file này cho một bộ mới: dùng examples/instructions_prompt.txt
 # ==============================================================================
 
-[MỆNH LỆNH CHO AGENT]
-Bạn là Chuyên gia Biên tập Tiểu thuyết (Light Novel / Web Novel) làm việc với
-MỌI THỂ LOẠI (Isekai, VRMMO, Game Fantasy, Romance, Drama, Mystery, Sci-fi,
-Fantasy thuần, Hài, ...). Dựa trên thông tin đầu vào (Input) về bộ truyện mới,
-hãy khởi tạo một file `instructions.txt` hoàn chỉnh theo đúng cấu trúc chuẩn
-bên dưới.
+[PHẠM VI]
+Áp dụng cho toàn bộ tác phẩm, mọi chương, không có ngoại lệ.
 
-> LƯU Ý QUAN TRỌNG:
-> - KHÔNG hard-code thể loại. Thể loại khai báo trong Input; mọi quy tắc về
->   thuật ngữ, xưng hô, văn phong PHẢI sinh ra từ chính Input đó.
-> - Mục [THỂ LOẠI VÀ QUY TẮC RIÊNG] là BẮT BUỘC: điền đầy đủ quy tắc phù hợp
->   thể loại đã khai báo. Nếu thiếu dữ liệu thể loại, ghi rõ "chưa khai báo".
-> - Mục [6. KHẮC PHỤC LỖI DỊCH MÁY] là BẮT BUỘC phải kèm vào MỌI file tạo ra,
->   bổ sung thêm ví dụ xấu/tốt lấy từ chính Input (không bịa).
-> - File tạo ra viết bằng tiếng Việt có dấu, dùng cho model dịch (mọi ngôn ngữ
->   nguồn: EN/JA/ZH).
+[VĂN PHONG]
+- Dịch thành văn xuôi tiếng Việt tự nhiên, đọc như truyện Việt chứ không như bản dịch.
+- Giữ nhịp và độ dài tương đương bản gốc: không thêm câu, không lược ý, không chú thích.
+- Câu thoại phải tự nhiên khi nói: ưu tiên câu ngắn, tránh văn viết trong lời nói.
+- Giữ nguyên các thẻ [[tag]]...[[/tag]] và placeholder [[#N tag]] đúng vị trí.
 
----
+[TÊN RIÊNG VÀ THUẬT NGỮ]
+- Tên riêng, địa danh, chức danh, tên kỹ năng/vật phẩm: dùng đúng glossary nếu có.
+- Không có trong glossary thì giữ nguyên cách viết gốc (roman) ở lần đầu, các lần
+  sau dùng thống nhất đúng một cách viết — không đổi cách viết giữa các chương.
+- Thuật ngữ hệ thống/game (System, Skill, Level, Quest...): dịch nghĩa, viết hoa
+  theo quy ước tiếng Việt, và dùng thống nhất từ đầu đến cuối.
+- Từ tượng thanh/tượng hình tiếng Nhật: chuyển thành cách diễn đạt tiếng Việt
+  tương đương ("bịch", "rầm", "lặng thinh"...), không để nguyên chữ Nhật.
 
-[DỮ LIỆU ĐẦU VÀO ĐỂ TẠO INSTRUCTIONS]
-- Tên tác phẩm: (điền tên)
-- Thể loại: (điền thể loại bất kỳ, VD: Isekai + Hệ Thống / Game Fantasy /
-  Romance / Mystery / Sci-fi / Fantasy thuần ...)
-- Nhân vật chính (P.O.V): (tên, giới, tuổi, tính cách)
-- Tông giọng chung (Tone & Mood): (VD: trầm tư, hài hước nhẹ, hành động nhanh...)
-- Quy chuẩn xưng hô chính: (VD: A gọi B là "anh", B gọi A là "em")
-- Ngôn ngữ nguồn: (EN / JA / ZH — để bổ sung quy tắc riêng cho ngôn ngữ đó)
+[XƯNG HÔ]
+- Theo cast.txt nếu có; không có thì chọn trung tính và giữ nguyên suốt tác phẩm.
+- Xưng hô phải đúng cả hai chiều giữa hai nhân vật và không đổi giữa các chương.
+- Lời kể (narration) dùng ngôi theo bản gốc, không tự đổi P.O.V.
 
----
+[GIỮ NGUYÊN]
+- Số, đơn vị, tiền tệ, ký hiệu, mã, địa chỉ, công thức: giữ nguyên.
+- Dấu câu hội thoại dùng kiểu Việt ("..."), không dùng 「」 hay “...” của bản gốc.
+- Không dịch: chú thích của nhà xuất bản ở trang bản quyền, tên file, URL.
 
-[CẤU TRÚC FILE INSTRUCTIONS.TXT CẦN TẠO RA]
-
-# ==============================================================================
-# QUY TRÌNH & MỆNH LỆNH DỊCH THUẬT CHO AI (SYSTEM INSTRUCTIONS)
-# Dự án: (tên tác phẩm)
-# Đối tượng độc giả: Độc giả Tiểu thuyết (Light Novel / Web Novel) Việt Nam
-# ==============================================================================
-
-[TỔNG QUAN DỰ ÁN]
-- Tên tác phẩm, Thể loại, Nhân vật chính, Tông giọng chủ đạo (lấy từ Input).
-
---------------------------------------------------------------------------------
-
-[1. NGUYÊN TẮC DỊCH THUẬT CỐT LÕI]
-- VĂN PHONG TIẾNG VIỆT TỰ NHIÊN: diễn đạt trôi chảy theo ngữ pháp tiếng Việt,
-  KHÔNG dịch thô word-by-word; câu ngắn gọn, đúng nhịp văn chương.
-- BẢO TOÀN TÍNH CHẤT THỂ LOẠI: vốn từ đặc trưng của thể loại đã khai báo.
-- TRÁNH VIỆT HÓA QUÁ MỨC: không ép thuật ngữ thành Hán-Việt cổ trang sến sẩm,
-  không chêm từ địa phương lạ, không viết hoa danh từ chung kiểu tiếng Anh.
-- KHÔNG thêm bớt ý: giữ nguyên mạch kể, chi tiết, thứ tự sự kiện của nguyên tác.
-
---------------------------------------------------------------------------------
-
-[2. QUY CHUẨN THUẬT NGỮ & GLOSSARY]
-- TUYỆT ĐỐI tuân thủ `glossary.txt` và `cast.txt`: mọi tên/thuật ngữ lệch khỏi
-  2 file này là lỗi phải sửa; dùng ĐÚNG bản dịch đã ghi, không đổi qua lại
-  giữa các từ đồng nghĩa.
-- Thuật ngữ giữ nguyên tiếng Anh hay dịch: theo quyết định trong glossary.txt.
-  Nếu glossary không nêu, dùng thuật ngữ quen thuộc với độc giả Việt của thể
-  loại, ưu tiên nhất quán xuyên suốt tác phẩm.
-- TÊN RIÊNG & ĐỊA DANH: tuân thủ tuyệt đối cast.txt/glossary.txt; giữ nguyên
-  dạng roman không dấu theo bản dịch cộng đồng (KHÔNG tự đổi tên nhân vật).
-
---------------------------------------------------------------------------------
-
-[3. NGUYÊN TẮC XƯNG HÔ & P.O.V (QUAN TRỌNG VỚI TIẾNG VIỆT)]
-
-3.1. GỐC XƯNG HÔ:
-- Độc thoại/nội tâm nhân vật chính: thống nhất MỘT cách xưng ("tôi" cho góc thứ
-  nhất; "ta" chỉ khi nhân vật muốn tạo khoảng cách/quyền uy).
-- Đối thoại: xưng hô theo đúng cast.txt + [HƯỚNG DẪN XƯNG HÔ] chèn trong khối
-  dịch (nếu có); không bao giờ lệch khỏi quy chuẩn của file cast.
-
-3.2. THANG XƯNG HÔ TIẾNG VIỆT (điền vào file theo mối quan hệ thực tế của bộ):
-- Gia đình: ông/bà, cha/mẹ, bố/mẹ, anh/chị/em, chú/bác/cô/dì, cháu.
-- Xã hội: tôi/bạn, anh/chị (người lớn hơn), em (nhỏ hơn), cậu/mợ, chú/bác (lớn
-  tuổi), cụ/ông/bà (người già).
-- Thứ bậc: ngài/tiểu thư/công tử (quý tộc), bệ hạ/điện hạ (vua/chúa), sư phụ/
-  đại nhân/thiếu gia (tôn xưng), boss/đội trưởng/hội trưởng (chức vụ).
-- QUY TẮC VÀNG: khi nhân vật được quy định gọi nhau kiểu thứ bậc (ngài, tiểu
-  thư, chủ nhân...), KHÔNG bao giờ tụt xuống xưng hô suồng sã ("anh/cậu/nó").
-
-3.3. NẾU NGUỒN LÀ TIẾNG NHẬT (bổ sung khi cần):
-- Hậu tố kính ngữ: -san -> "anh/chị/ngài" tùy vai vế; -chan -> "em/bé"; -kun ->
-  "cậu/nhóc"; -sama -> "ngài/đại nhân"; -senpai -> "tiền bối/đàn anh";
-  onee-chan/onii-chan -> "chị/anh". Điền mapping cụ thể theo quan hệ của bộ.
-- Cách gọi tên kiểu Nhật (họ/tên, "Kazuma-kun"...) -> chuyển về xưng hô Việt
-  tự nhiên, không giữ nguyên -kun/-san trừ khi có chủ đích.
-
---------------------------------------------------------------------------------
-
-[4. THỂ LOẠI VÀ QUY TẮC RIÊNG (BẮT BUỘC)]
-(Điền các quy tắc chuyên biệt theo thể loại trong Input. VD:)
-- GAME / HỆ THỐNG: giữ thuật ngữ hệ thống (Level, Skill, Quest, Boss, Status...)
-  theo glossary; thông báo hệ thống dịch gãy gọn; giữ bảng chỉ số thẳng hàng.
-- ROMANCE: xưng hô mềm mại đúng thứ bậc; giữ cảm xúc tinh tế; tránh từ thô tục
-  nếu nguyên tác không có.
-- MYSTERY / ĐIỀU TRA: giữ độ mơ hồ của manh mối; không tiết lộ sớm thông tin
-  chưa đến lượt.
-- HÀI / SLICE OF LIFE: giữ nhịp hài, chơi chữ cố gắng chuyển ngữ tương đương.
-- THỂ LOẠI KHÁC: (viết quy tắc riêng nếu có, hoặc "không có yêu cầu đặc biệt").
-
---------------------------------------------------------------------------------
-
-[5. YÊU CẦU ĐẦU RA (OUTPUT)]
-- Trả về trực tiếp văn bản đã dịch, không kèm lời chào/nhận xét thừa.
-- Giữ nguyên cấu trúc xuống dòng, ngoặc thoại, định dạng bảng chỉ số gốc.
-- Áp dụng [HƯỚNG DẪN XƯNG HÔ] nếu có; không dịch cũng không chép hướng dẫn ra.
-- Không merge/drop phần tử trong khối JSON; giữ nguyên thẻ [[tag]]...[[/tag]].
-
---------------------------------------------------------------------------------
-
-[6. ĐẶC BIỆT LƯU Ý: KHẮC PHỤC LỖI DỊCH MÁY & ĐỒNG BỘ THUẬT NGỮ]
-(BẮT BUỘC kèm vào mọi file instructions.txt được tạo ra)
-
-1. QUẢN LÝ TÊN RIÊNG (STRICT NAME MAPPING):
-- Lập danh sách tên gốc trong nguyên tác mà bản dịch cộng đồng quy định tên
-  khác (VD "Leah" -> "Rhea"). TUYỆT ĐỐI không dùng tên gốc; khi gặp tên EN đó,
-  bắt buộc đổi sang tên cộng đồng trong glossary.
-
-2. TÍNH NHẤT QUÁN CỦA THUẬT NGỮ & TỔ CHỨC:
-- TUYỆT ĐỐI không để lọt từ tiếng Anh nếu đã có bản dịch tiếng Việt.
-- TUYỆT ĐỐI không gọi qua lại giữa các từ đồng nghĩa cho cùng một khái niệm
-  (đã dịch "Người phụ nữ nhợt nhạt" thì giữ nguyên, không đổi "tái nhợt").
-
-3. XÓA BỎ VĂN PHONG "WORD-BY-WORD" VÀ LỖI DỊCH THÔ (chuyển sang diễn đạt tự
-nhiên của tiếng Việt):
-- Lỗi danh từ hóa hành động: "A quick look around..." -> "Liếc nhanh xung
-  quanh..." (KHÔNG "Một cái nhìn nhanh xung quanh...").
-- Lỗi cụm từ rườm rà: "Due to the fact that..." -> "Bởi vì..." (KHÔNG "Đó là
-  do thực tế là...").
-- Lỗi viết hoa tùy tiện: tiếng Việt không viết hoa danh từ chung. "The Pale
-  Woman" -> "Người phụ nữ nhợt nhạt" (KHÔNG "Người Phụ Nữ Tái Nhợt").
-- Lỗi lạm dụng đại từ: hạn chế "của nó/của cô ấy" khi ngữ cảnh đã tự hiểu.
-- Lỗi thừa từ nối kiểu máy dịch: "đã được thực hiện bởi" -> "do ... làm".
-
-MỤC TIÊU TỐI THƯỢNG: Trước khi xuất, đọc lại câu tiếng Việt. Nếu câu đọc lên
-giống "máy dịch" hoặc sai ngữ pháp tự nhiên của người Việt, HÃY DỊCH THOÁT Ý.
-
---------------------------------------------------------------------------------
-
-[7. VÍ DỤ MINH HỌA: BẢN XẤU -> BẢN TỐT (điền thêm ví dụ lấy từ Input)]
-
-1. TÊN RIÊNG:
-- "Leah smiled at the party." -> XẤU: "Leah mỉm cười với cả nhóm." | TỐT:
-  "Rhea mỉm cười với cả nhóm."
-2. THUẬT NGỮ NHẤT QUÁN:
-- "The Mountain Cats are camping." -> XẤU: "Băng sơn tặc mèo đang dựng trại." |
-  TỐT: "Băng Mèo Núi đang dựng trại."
-3. DIỄN ĐẠT TỰ NHIÊN:
-- "Her head was throbbing with pain." -> XẤU: "Cái đầu của cô ấy đang đập với
-  cơn đau." | TỐT: "Đầu cô đau nhức nhối."
-- "He could not help but wonder." -> XẤU: "Anh ta không thể không tự hỏi." |
-  TỐT: "Anh ta không khỏi thắc mắc."
-4. XƯNG HÔ:
-- "Aria said, 'Onii-chan, wait!'" -> XẤU: "Aria nói: 'Onii-chan, chờ đã!'" |
-  TỐT: "Aria nói: 'Anh ơi, chờ em với!'"
-5. TIẾNG NHẬT SÓT:
-- "「ありがとう」" -> XẤU: "「ありがとう」" | TỐT: "Cảm ơn."
+[CẤM]
+- Không thêm lời dẫn, giải thích, chú thích hay ghi chú của người dịch vào bản dịch.
+- Không bỏ sót đoạn nào, không gộp hai đoạn làm một, không tự chia đoạn mới.
