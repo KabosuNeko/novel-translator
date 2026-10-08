@@ -10,21 +10,16 @@ Không hardcode theo series — trỏ vào bất kỳ file `.epub` nào là ch�
 
 | Provider     | Loại      | Ghi chú                                   |
 |--------------|-----------|-------------------------------------------|
-| `openrouter` | API cloud | Mặc định (không fallback sang backend khác) |
+| `openrouter` | API cloud | Mặc định; hỗ trợ cả chế độ batch bất đồng bộ (`--batch`) |
 | `deepseek`   | API cloud | API chính chủ DeepSeek (`api.deepseek.com`) |
-| `ollama`     | Local     | Chỉ chạy khi chỉ định `--provider ollama` |
 
 Script dừng và thông báo lỗi rõ ràng nếu provider đang chọn lỗi — không lặng
 lẽ chuyển sang backend khác. Các chương đã dịch vẫn được giữ trong cache.
 
-Ollama **không bao giờ tự fallback**: chỉ kích hoạt khi bạn chủ động chọn
-`--provider ollama`.
-
 ## Yêu cầu
 
 - Python 3.10+
-- Dùng cloud: chỉ cần API key trong `.env`, không cần GPU
-- Dùng local: Ollama chạy tại `http://localhost:11434`
+- API key trong `.env` (không cần GPU)
 
 ## Cài đặt
 
@@ -88,13 +83,50 @@ trong cache được tái sử dụng, không tốn token.
 ```bash
 .venv/bin/python translate_epub.py a.epub --provider openrouter  # mặc định
 .venv/bin/python translate_epub.py a.epub --provider deepseek    # API chính chủ DeepSeek
-.venv/bin/python translate_epub.py a.epub --provider ollama      # chỉ local
 ```
+
+### Dịch rẻ bằng batch bất đồng bộ (`--batch`)
+
+OpenRouter có biến thể model `:batch` rẻ hơn ~50–70% (cùng model, cùng prompt,
+chỉ chậm hơn: cửa sổ hoàn tất 24h). Script gom **toàn bộ chunk của cả quyển**
+thành một batch, chờ rồi map kết quả về từng chương:
+
+```bash
+# Model mặc định (deepseek/deepseek-v4.1-flash) đã có biến thể :batch
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub" --batch
+
+# Rẻ hơn nữa (output $0.20/M): z-ai/glm-5.3-flash
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub" --batch --model z-ai/glm-5.3-flash
+```
+
+Script tự thêm hậu tố `:batch`; nếu model không có biến thể batch, nó báo lỗi kèm
+gợi ý model thay thế thay vì lỗi 400 thô.
+
+- Chunk nào lỗi hoặc trả lời không parse được sẽ **tự dịch lại bằng API sync**,
+  nên kết quả cuối vẫn đầy đủ.
+- QA và vòng sửa lỗi vẫn chạy sync (chúng cần bản dịch đã xong) — muốn tiết kiệm
+  thêm thì `--no-qa-chapter` hoặc `--qa-model`.
+- `--batch-poll` (giây giữa các lần kiểm tra, mặc định 60) và `--batch-timeout`
+  (mặc định 86400 = 24h) để chỉnh thời gian chờ. Mất kết nối giữa chừng thì chạy
+  lại lệnh: cache theo chương vẫn resume bình thường.
 
 ## File hỗ trợ (glossary / cast / instructions)
 
-Mẫu sẵn trong `examples/`: `cast.txt`, `glossary.txt`, `instructions.txt`,
-`qa_review.txt`.
+Mẫu sẵn trong `examples/`: `cast.txt`, `glossary.txt`, `instructions.txt`
+(mẫu luật dịch **dùng được ngay**, sửa theo bộ của bạn), `instructions_prompt.txt`
+(prompt để **agent tự soạn** instructions cho một bộ mới), `qa_review.txt`
+(checklist cho agent QA).
+
+**Tự nạp:** không cần truyền cờ nếu bạn đặt file cạnh EPUB đầu vào — script tự
+tìm theo thứ tự (cờ tường minh luôn thắng):
+
+1. `<tên-file>.cast.txt` / `<tên-file>.glossary.txt` / `<tên-file>.instructions.txt` (riêng tập đó)
+2. `cast.txt` / `glossary.txt` / `instructions.txt` (dùng chung cả bộ)
+
+Ví dụ: `My Book/Volume 1.epub` + `My Book/cast.txt` + `My Book/Volume 1.glossary.txt`
+→ chạy `python translate_epub.py "My Book/Volume 1.epub"` là đủ; script in ra
+`[sidecar] cast: cast.txt` để bạn biết nó đã dùng gì. Tắt bằng `--no-sidecar`.
+Thiếu file nào cũng không sao — cả ba đều tùy chọn.
 
 ### glossary — tên riêng, thuật ngữ
 
@@ -149,7 +181,13 @@ dịch.
 
 Nội dung file được nối vào system prompt của mọi chương, dùng cho các quy ước
 toàn cục: giọng văn, cách xưng hô theo POV, quy ước thuật ngữ. Ví dụ:
-`"Tone: lighthearted. Đừng dịch tên class/item."`
+`"Tone: lighthearted. Đừng dịch tên class/item."` — hoặc copy
+`examples/instructions.txt` rồi sửa theo bộ của bạn.
+
+⚠️ `examples/instructions_prompt.txt` là **prompt để agent soạn** file
+instructions, **không phải** file instructions: đừng truyền nó vào
+`--instructions` và đừng đặt nó cạnh EPUB (script tự nạp `instructions.txt` cạnh
+truyện) — nếu không cả đoạn meta-prompt sẽ bị nhồi vào prompt của mỗi chunk.
 
 ## Quy trình QA
 
@@ -168,7 +206,7 @@ tên riêng nhất quán xuyên suốt, không còn tiếng Anh sót lại, khô
 
 Ngay sau khi dịch xong mỗi chapter, script gọi **chính model/provider đang
 chạy** để QA review **cả chapter** vừa dịch (so với bản gốc, theo cast/
-glossary/instructions nếu có) và ghi kết quả thành `<doc>.qa.md` cạnh file
+glossary/instructions nếu có) và ghi kết quả thành `<doc>.qa.json` cạnh file
 cache — không đợi dịch xong cả quyển mới review:
 
 ```bash
@@ -177,10 +215,31 @@ cache — không đợi dịch xong cả quyển mới review:
 ```
 
 - Lỗi QA không làm fail chapter — chỉ in cảnh báo; chapter đã dịch vẫn được giữ.
-- Chapter chạy lại từ cache nhưng chưa có file `.qa.md` sẽ được QA bổ sung
+- Chapter chạy lại từ cache nhưng chưa có file `.qa.json` sẽ được QA bổ sung
   (resume an toàn, không tốn token dịch lại).
 - QA tốn thêm 1 lượt gọi model mỗi chapter (temperature thấp, giới hạn 8000
   token output; chapter quá dài được cắt ở 50.000 ký tự mỗi bên).
+
+### Vòng sửa lỗi tự động (mặc định bật)
+
+QA bắt được lỗi `HIGH` thì script **dịch lại đúng chương đó 1 lượt**, với danh
+sách lỗi nhúng vào prompt (`LỖI QA CẦN SỬA`), và ghi đè cache bằng bản đã sửa —
+không đợi bạn sửa tay. Sau khi sửa thì không QA lại, nên không thể lặp vô hạn.
+
+```bash
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub"                # mặc định: có sửa lỗi
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub" --no-qa-fix     # chỉ báo cáo, không tự sửa
+```
+
+- Chỉ lỗi `HIGH` mới kích hoạt (lỗi `LOW` chỉ ghi lại); report hỏng/rỗng thì bỏ qua.
+- Lỗi khi sửa KHÔNG làm fail chapter — bản dịch trước vẫn được giữ.
+- Chi phí: +1 lượt dịch cho **mỗi chương có lỗi HIGH**, không phải cả quyển.
+- `<doc>.qa.json` giữ nguyên findings của lượt QA đầu (bản ghi đã sửa gì).
+
+Ngoài ra `qa_terms.txt` (cạnh cache) gom các finding thuộc loại
+`UNTRANSLATED`/`GLOSSARY`/`LEAK`/`PRONOUN` để bạn duyệt tay và đưa term vào
+`glossary.txt`. Report QA là theo **câu**, không phải theo term, nên file này là
+bản nháp để người chọn — không dùng trực tiếp làm glossary.
 
 Khi đóng EPUB, script mặc định thực hiện thêm:
 
@@ -221,6 +280,21 @@ Tắt tính năng này với `--no-relax-css` nếu muốn giữ nguyên CSS pub
 .venv/bin/python translate_epub.py a.epub --no-relax-css
 ```
 
+### EPUB dọc Nhật → Việt (tự chuẩn hoá)
+
+EPUB nguồn tiếng Nhật thường đặt `writing-mode: vertical-rl` và
+`<spine page-progression-direction="rtl">`. Bản dịch tiếng Việt là ngang/ltr, nên
+script tự phát hiện và chuẩn hoá khi đóng EPUB:
+
+- Nối override vào cuối mỗi stylesheet: `writing-mode: horizontal-tb !important`
+  (+ `-epub-writing-mode`, `text-combine-upright: none`). Cần `!important` vì rule
+  dọc của publisher thường nằm trên class — specificity cao hơn selector element.
+- Đổi `page-progression-direction` sang `ltr` (nếu đang là `rtl`).
+- Idempotent qua marker; EPUB ngang (vd EN → VI) và ngôn ngữ đích RTL **không bị
+  đụng gì**. Chạy độc lập với `--no-relax-css`.
+- Trần: EPUB dọc **không có stylesheet nào** (chỉ `style=""` inline) thì không có
+  chỗ nối override — khi đó chỉ `page-progression-direction` được sửa.
+
 ### Áp CSS cho EPUB đã dịch (`--apply-css`)
 
 Thay đổi layout của EPUB **đã dịch** mà không cần dịch lại (0 token):
@@ -246,8 +320,10 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 
 | Cờ | Mặc định | Ý nghĩa |
 |----|----------|---------|
-| `--provider` | `openrouter` | Backend: `openrouter` (mặc định), `deepseek` (official API), hoặc `ollama` (local) |
-| `--model` | theo provider | Model: OR `deepseek/deepseek-v4-flash-0731`, DeepSeek `deepseek-v4-flash`, Ollama `gemma4:e4b` |
+| `--provider` | `openrouter` | Backend: `openrouter` (mặc định) hoặc `deepseek` (official API) |
+| `--model` | theo provider | Model: OR `deepseek/deepseek-v4.1-flash`, DeepSeek `deepseek-flash` (= V4.1-Flash) — xem `--list-models` |
+| `--list-models` | - | In danh sách model OpenRouter kèm giá + có biến thể `:batch` hay không (không cần API key) |
+| `--list-sort` | `new` | `--list-models` sắp theo model mới nhất (mặc định) hoặc `cheap` = output rẻ nhất trước |
 | `--src` | từ metadata | Ngôn ngữ nguồn (`en`, `ja`, ...) |
 | `--dst` | `vi` | Ngôn ngữ đích |
 | `--out` | `<stem>_<dst>.epub` | Đường dẫn output riêng |
@@ -260,15 +336,21 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 | `--temperature` | 0.38 | Mức sáng tạo |
 | `--timeout` | 600 | Thời gian chờ mỗi request (giây) |
 | `--retries` | 3 | Số lần thử lại API mỗi chunk |
-| `--glossary` | - | File glossary `term<TAB>translation` |
-| `--cast` | - | File cast / timeline xưng hô |
-| `--instructions` | - | File luật dịch chung cho cả bộ |
+| `--glossary` | tự nạp | File glossary `term<TAB>translation` (mặc định: `<tên-file>.glossary.txt` hoặc `glossary.txt` cạnh EPUB) |
+| `--cast` | tự nạp | File cast / timeline xưng hô (mặc định: `<tên-file>.cast.txt` hoặc `cast.txt` cạnh EPUB) |
+| `--instructions` | tự nạp | File luật dịch chung cho cả bộ (mặc định: `<tên-file>.instructions.txt` hoặc `instructions.txt` cạnh EPUB) |
+| `--no-sidecar` | - | Không tự nạp cast/glossary/instructions cạnh EPUB |
 | `--openrouter-delay` | 1.0 | Giãn cách giữa các request OpenRouter (giây) |
 | `--deepseek-delay` | 0.0 | Giãn cách giữa các request DeepSeek (giây) |
 | `--or-provider` | `StreamLake` | Khoá cứng endpoint provider trên OpenRouter (chỉ gọi host này, không fallback host khác) |
 | `--no-or-lock` | - | Tắt khoá endpoint: để OpenRouter tự route giữa các host (và khôi phục fallback cloud) |
 | `--no-qa-chapter` | - | Tắt QA tự động từng chương (mặc định bật) |
-| `--num-ctx` | 4096 | Context window; giữ ≤ 4096 khi VRAM nhỏ (Ollama) |
+| `--no-qa-fix` | - | Không dịch lại chương có lỗi QA mức HIGH (mặc định bật sửa 1 lượt) |
+| `--qa-model` | = `--model` | Model riêng cho QA (dùng model rẻ để cắt phần chi phí QA) |
+| `--hint-once-per-chunk` | - | Chỉ chèn chỉ dẫn xưng hô 1 lần/chunk thay vì trước mỗi đoạn hội thoại (rẻ hơn) |
+| `--batch` | tắt | Dịch qua Batch API bất đồng bộ của OpenRouter (rẻ hơn ~50–70%, cửa sổ 24h) |
+| `--batch-poll` | 60 | Giây giữa các lần kiểm tra trạng thái batch |
+| `--batch-timeout` | 86400 | Bỏ chờ batch sau bao nhiêu giây (mặc định = cửa sổ 24h) |
 | `--no-localize-meta` | - | Giữ nhãn toc.ncx + tiêu đề gốc (không dịch metadata) |
 | `--no-relax-css` | - | Tắt CSS layout đọc (mặc định bật) |
 | `--apply-css` | tắt | Nối CSS layout đọc vào EPUB đã dịch, không dịch lại; mặc định ghi đè input |
@@ -281,24 +363,103 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 ## Kiểm tra
 
 ```bash
-.venv/bin/python translate_epub.py --self-test   # 14 checks nội bộ
+.venv/bin/python translate_epub.py --self-test   # 15 checks nội bộ
 .venv/bin/python -m unittest discover -s tests   # test ngoài script
 ```
+
+CI còn một job `epubcheck`: build sample + output rồi validate cả hai bằng
+EPUBCheck (EPUB 3.3) — bắt lỗi cấu trúc EPUB trước khi phát hành. Ở máy, muốn tự
+kiểm: tải `epubcheck` (cần Java) rồi `java -jar epubcheck.jar <file>.epub`.
 
 ## Cách hoạt động
 
 1. Giải nén EPUB, đọc `content.opf` (spine) để xác định thứ tự chương.
-2. Parse XHTML, tách block (`p`, `h1`, `div`, ...) — `div` không chứa block/tag
-   khối lồng nhau cũng được dịch (webnovel export thường dùng `div` thay `p`).
-   Gom block thành chunk ≤ `--chunk-size`.
-3. Gửi theo dạng JSON round-trip: `{"blocks":[{id,text}]}` →
-   `{"translations":[{id,text}]}` — `id` giúp model không merge/drop block. Nếu
-   lỗi → fallback dịch từng block bằng prompt thường. Chunk chứa hội thoại nhận
-   chỉ dẫn xưng hô (cast) trước mỗi đoạn hội thoại, không chỉ đoạn đầu.
+2. Parse XHTML, tách block (`p`, `h1`, `li`, `blockquote`, `td`, `div`) — block
+   chỉ là hộp bao block khác (`<blockquote><p>`, `<li><p>`) KHÔNG được gửi riêng,
+   chỉ block bên trong được gửi, nên mỗi đoạn text đi đúng 1 lần. Gom block
+   thành chunk ≤ `--chunk-words` từ nguồn (mặc định 2500) và ≤ `--chunk-size`.
+3. Gửi JSON gọn `{"b": ["text1", ...]}` → `{"t": ["bản dịch 1", ...]}` — mảng
+   song song nên model không merge/drop block. Nếu lỗi → fallback dịch từng block
+   bằng prompt thường.
+   - `<img>`, `<br>`, `<svg>`... được gửi dưới dạng placeholder mờ `[[#N tag]]`;
+     script gắn lại **nguyên node gốc** sau khi dịch, nên model không thể xoá hay
+     sửa đường dẫn ảnh. `alt`/`title` của ảnh do một lượt riêng lo.
+   - Chunk chứa hội thoại nhận chỉ dẫn xưng hô (cast) trước MỖI đoạn hội thoại
+     (`--hint-once-per-chunk` nếu muốn 1 lần/chunk cho rẻ).
+   - Chunk thứ 2 trở đi nhận thêm `[NGỮ CẢNH TRƯỚC: ...]` — đuôi 200 ký tự nguồn
+     của chunk trước, để đại từ/xưng hô không đứt ở mối nối. Mọi marker này bị
+     loại bỏ khỏi bản dịch.
 4. Inline `<i>/<b>/<a>/<ruby>/<span>`... được bảo vệ bằng sentinel
    `[[tag attr=".."]]...[[/tag]]` (giữ nesting, whitelist attribute: `a` →
    href/id/title, `span` → class), sau đó khôi phục về HTML.
 5. Ghi EPUB mới: thay nội dung chương đã dịch, cập nhật metadata + CSS layout,
    cache từng chương.
+
+Với `--batch`, bước 3 gom chunk của **cả quyển** thành một batch bất đồng bộ
+(submit → poll → lấy kết quả theo `custom_id`), rồi mới chạy bước 4–5 và QA.
+
+## Tiết kiệm tiền
+
+Chi phí dịch bị **token output** chi phối (giá output đắt hơn input ~5–70 lần), nên thứ tự ưu tiên là: chọn model/khung giờ rẻ, rồi mới tới giảm số request.
+
+Script in ra **chi phí thật** của mỗi lần chạy ở dòng cuối (`Usage: ... , $0.0123` — OpenRouter báo tiền thật; DeepSeek chỉ báo token để bạn tự nhân giá).
+
+| Cách | Tiết kiệm | Ghi chú |
+|---|---|---|
+| `--batch` | **-50…72%** | Dịch qua Batch API bất đồng bộ (biến thể `:batch`), cửa sổ 24h. Đây là khoản tiết kiệm lớn nhất và **đã có sẵn trong script**. |
+| `--provider deepseek` chạy **off-peak** | **-50%** | DeepSeek tính giờ cao điểm gấp đôi: peak = 01:00–04:00 và 06:00–10:00 UTC, Thứ 2–6 (giờ VN: **08:00–11:00 và 13:00–17:00**). Ngoài khung đó + cả cuối tuần = nửa giá. Script tự cảnh báo khi bạn chạy vào giờ peak. |
+| `--no-qa-chapter` | **-40…50%** | QA gửi lại cả chương (src + dst) mỗi chương. Dùng khi dịch loạt lớn rồi QA sau. |
+| `--qa-model <model rẻ>` | ~-30% | Giữ QA nhưng chạy bằng model rẻ (QA chỉ cần đọc-hiểu, không cần văn hay). |
+| `--no-qa-fix` | -0…-100% | Bỏ lượt dịch lại chương có lỗi HIGH (chương nào QA kêu nhiều thì tiết kiệm nhiều). |
+| Model output rẻ hơn | **-50…75%** | Xem bảng dưới — model mặc định cũ (`-0731`) có giá output cao nhất nhóm; `claude-haiku-5.5` / `gpt-6-luna` rẻ hơn ~2.4×. |
+
+Giá tham khảo (USD / 1M token, OpenRouter, 08/10/2026 — kiểm tra lại bằng `--list-models`):
+
+| Model | input | output | `:batch` (in/out) |
+|---|---|---|---|
+| `deepseek/deepseek-v4.1-flash` ← **mặc định** | $0.30 | $1.20 | $0.112 / $0.336 |
+| `anthropic/claude-haiku-5.5` | $0.10 | $0.50 | $0.05 / $0.25 |
+| `openai/gpt-6-luna` | $0.10 | $0.50 | $0.05 / $0.25 |
+| `z-ai/glm-5.3-flash` | $0.15 | $0.50 | $0.06 / $0.20 |
+| `xiaomi/mimo-v2.6-flash` | $0.14 | $0.28 | – |
+| `deepseek/deepseek-v4-flash-0731` (bản cũ, đã thay) | $0.018 | $1.28 | – |
+
+DeepSeek official (model `deepseek-flash` = V4.1-Flash): input cache-miss $0.15 off-peak / $0.30 peak, **cache hit $0.003 / $0.006**, output $0.60 / $1.20.
+
+### Chọn model: đo trên chính truyện của bạn
+
+Không có bảng xếp hạng "dịch hay nhất" đáng tin cho EN/JA→VI, nên đừng tin quảng cáo —
+**A/B trên 1 chương** bằng chính QA của script:
+
+```bash
+# Cùng 1 chương, 2 model, 2 cache riêng (không tốn token dịch lại)
+.venv/bin/python translate_epub.py "Book.epub" --model deepseek/deepseek-v4.1-flash \
+  --cache-dir /tmp/cA --out /tmp/a.epub
+.venv/bin/python translate_epub.py "Book.epub" --model anthropic/claude-haiku-5.5 \
+  --cache-dir /tmp/cB --out /tmp/b.epub
+# So: số lỗi HIGH trong /tmp/cA/*.qa.json vs /tmp/cB/*.qa.json, và dòng "Usage:" cuối mỗi lần chạy
+```
+
+Thang gợi ý: **chất lượng cao nhất** = `anthropic/claude-sonnet-5.5` hoặc `openai/gpt-6.1-sol`
+($2/$10 — đắt ~8×); **p/p tốt nhất** = `anthropic/claude-haiku-5.5` / `openai/gpt-6-luna`
+($0.10/$0.50, có `:batch`); **rẻ nhất** = `xiaomi/mimo-v2.6-flash` hoặc `z-ai/glm-5.3-flash:batch`.
+
+Ước lượng một quyển ~80k từ tiếng Anh (khoảng 105k token vào + 180k token ra): OpenRouter mặc định ≈ **$0.23**, OpenRouter `--batch` ≈ **$0.07**, DeepSeek official off-peak ≈ **$0.12**; thêm QA ≈ +$0.04–0.06. Script in ra số thật của mỗi lần chạy ở dòng `Usage:` cuối.
+
+## Công cụ phụ: `pdf2epub.py` (PDF → EPUB)
+
+Chuyển PDF (bản dịch webnovel, thường là "Hồi Thứ N") thành EPUB trước khi đưa
+vào `translate_epub.py`. Cần 2 dep riêng, KHÔNG nằm trong `requirements.txt`:
+
+```bash
+pip install pymupdf ebooklib
+
+python pdf2epub.py sach.pdf                     # 1 file -> sach.epub
+python pdf2epub.py thu_muc/ -o truyen.epub      # gộp cả thư mục, mỗi file 1 chương
+python pdf2epub.py thu_muc/ --each              # mỗi PDF thành 1 EPUB riêng
+```
+
+Dùng `--help` để xem đủ cờ (`--each`, `--series`, `--sort-date`, `--no-cover`).
+Script này chỉ trích text + đóng gói, không gọi model, không dịch.
 
 Chi tiết cho contributors: [AGENTS.md](AGENTS.md).
