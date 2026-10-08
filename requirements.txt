@@ -1,1 +1,4 @@
 beautifulsoup4>=4.12
+
+# pdf2epub.py only (không cần cho translate_epub.py):
+#   pip install pymupdf ebooklib
