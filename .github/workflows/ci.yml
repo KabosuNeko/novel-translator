@@ -28,3 +28,55 @@ jobs:
         run: |
           python translate_epub.py --make-sample en
           python translate_epub.py sample_en.epub --dry-run --out test.epub
+
+  epubcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      # The output must stay a valid EPUB 3 for e-readers, so the generated
+      # sample and the package the tool writes from it are validated. Bump the
+      # epubcheck version here deliberately, together with make_sample().
+      - name: Install EPUBCheck
+        run: |
+          command -v java >/dev/null || { sudo apt-get update && sudo apt-get install -y default-jre-headless; }
+          curl -sSL -o /tmp/epubcheck.zip \
+            https://github.com/w3c/epubcheck/releases/download/v5.1.0/epubcheck-5.1.0.zip
+          unzip -q /tmp/epubcheck.zip -d /tmp
+          java -version
+      - name: Build sample + output
+        run: |
+          python translate_epub.py --make-sample en
+          python translate_epub.py sample_en.epub --dry-run --out test.epub
+      - name: Validate with EPUBCheck (EPUB 3.3)
+        run: |
+          java -jar /tmp/epubcheck-5.1.0/epubcheck.jar sample_en.epub
+          java -jar /tmp/epubcheck-5.1.0/epubcheck.jar test.epub
+      # The dry-run above never runs the rewrite path (placeholders, tag
+      # restore, nav localization), which is exactly where a packaging bug
+      # would hide. Translate the sample with a stubbed backend and validate
+      # that package too — no API key, no network.
+      - name: Validate a translated package (stubbed backend)
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          import translate_epub as te
+
+          def fake(model, system, user, temperature, max_tokens, timeout, json_mode=False,
+                   provider="openrouter", openrouter_delay=0.0, deepseek_delay=0.0):
+              if user.startswith("SOURCE:"):
+                  return "[]"                      # QA reports no findings
+              items = json.loads(user)["b"]
+              return json.dumps({"t": ["[VI] " + s for s in items]})
+
+          te.translate = fake
+          sys.argv = ["translate_epub.py", "sample_en.epub", "--out", "translated.epub"]
+          te.main()
+          PY
+          java -jar /tmp/epubcheck-5.1.0/epubcheck.jar translated.epub
