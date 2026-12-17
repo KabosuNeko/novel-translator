@@ -204,9 +204,10 @@ error handling chống mất dữ liệu, security, hay bất cứ thứ gì đ�
   từ trang TOC đã dịch (khớp số chương), `dc:title`/`docTitle` chỉ đổi "Volume N"/
   "第N巻" → "Tập N" — tên series không bao giờ bị viết lại.
 - `--strip-publisher` (mặc định TẮT) xoá trang + ảnh NXB theo từ khóa basename;
-  phải gỡ cả manifest/spine/ncx VÀ link trong nav document (`<li>` dẫn tới file
-  đã xoá = link chết, EPUBCheck RSC-012). Dò nav qua `_is_nav_doc()` (nhận cả
-  nháy đơn lẫn nháy đôi).
+  phải gỡ cả manifest/spine/ncx, meta cover, guide reference, link trong nav
+  document (`<li>` dẫn tới file đã xoá = link chết, EPUBCheck RSC-012) và
+  `<img>/<source>/<a>` trỏ tới file đã xoá trong XHTML (kể cả bản `changed`).
+  Dò nav qua `_is_nav_doc()` (nhận cả nháy đơn lẫn nháy đôi).
 - `--build-glossary` sinh glossary nháp (2 call/chương mẫu, tối đa 3 chương đầu) —
   kết quả cần duyệt tay, không dùng thẳng.
 

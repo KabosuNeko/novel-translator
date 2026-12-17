@@ -218,10 +218,14 @@ def _collect_env_keys(prefix: str) -> list:
 
     entries = []
     for k, v in os.environ.items():
-        if k.startswith(prefix) and v:
-            for s in v.split(","):
-                if s.strip():
-                    entries.append((k, s.strip()))
+        if not (k.startswith(prefix) and v):
+            continue
+        suffix = k[len(prefix):]
+        if suffix and not (suffix.startswith("_") and suffix.lstrip("_").isdigit()):
+            continue
+        for s in v.split(","):
+            if s.strip():
+                entries.append((k, s.strip()))
     entries.sort(key=_rank)
     return [val for _name, val in entries]
 
@@ -343,7 +347,7 @@ def lang_name(code: str) -> str:
 
 def resolve_href(base_dir: str, href: str) -> str:
     """Resolve an OPF-relative href (with #fragment, ./, ../) to a zip entry name."""
-    href = href.split("#")[0].lstrip("/")
+    href = unquote(href.split("#")[0]).lstrip("/")
     parts = (base_dir.split("/") if base_dir else []) + href.split("/")
     out = []
     for p in parts:
@@ -513,7 +517,7 @@ def epub_structure_problems(path: str) -> list:
         manifest[item_id] = href
         if not href or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", href) or href.startswith("data:"):
             continue
-        target = resolve_href(base_dir, unquote(href))
+        target = resolve_href(base_dir, href)
         if target not in entries:
             problems.append(f"manifest item missing from archive: {href}")
     for ref in oroot.findall(".//{*}spine/{*}itemref"):
@@ -522,7 +526,7 @@ def epub_structure_problems(path: str) -> list:
             problems.append(f"spine references missing manifest id: {idref}")
             continue
         href = manifest[idref]
-        target = resolve_href(base_dir, unquote(href))
+        target = resolve_href(base_dir, href)
         if target not in entries:
             problems.append(f"spine item missing from archive: {href}")
     return problems
@@ -901,6 +905,7 @@ def strip_publisher(book: dict, changed: dict, keywords: tuple = DEFAULT_STRIP_K
             targets.append(name)
     if not targets:
         return []
+    target_set = set(targets)
     for name in targets:
         book["entries"].pop(name, None)
         changed.pop(name, None)
@@ -916,13 +921,24 @@ def strip_publisher(book: dict, changed: dict, keywords: tuple = DEFAULT_STRIP_K
             drop_ids = set()
             if manifest is not None:
                 for it in list(manifest.findall("{*}item")):
-                    if resolve_href(base_dir, it.get("href") or "") in targets:
+                    if resolve_href(base_dir, it.get("href") or "") in target_set:
                         drop_ids.add(it.get("id"))
                         manifest.remove(it)
             if spine is not None:
                 for ref in list(spine.findall("{*}itemref")):
                     if ref.get("idref") in drop_ids:
                         spine.remove(ref)
+            if drop_ids:
+                metadata = oroot.find(".//{*}metadata")
+                if metadata is not None:
+                    for meta in list(metadata.findall("{*}meta")):
+                        if meta.get("name") == "cover" and meta.get("content") in drop_ids:
+                            metadata.remove(meta)
+            guide = oroot.find(".//{*}guide")
+            if guide is not None:
+                for ref in list(guide.findall("{*}reference")):
+                    if resolve_href(base_dir, ref.get("href") or "") in target_set:
+                        guide.remove(ref)
             book["entries"][opf_name] = ET.tostring(oroot, encoding="utf-8", xml_declaration=True)
         except Exception:
             pass
@@ -938,40 +954,99 @@ def strip_publisher(book: dict, changed: dict, keywords: tuple = DEFAULT_STRIP_K
             base_dir = os.path.dirname(opf_name)
             for point in list(nav_map.findall(f"{{{NCX_NS}}}navPoint")):
                 content = point.find(f"{{{NCX_NS}}}content")
-                if content is not None and resolve_href(base_dir, content.get("src") or "") in targets:
+                if content is not None and resolve_href(base_dir, content.get("src") or "") in target_set:
                     nav_map.remove(point)
             book["entries"][name] = ET.tostring(nroot, encoding="utf-8", xml_declaration=True)
         except Exception:
             pass
 
-    # The EPUB3 nav document is a TOC by links, so a stripped page leaves a
-    # dangling <a> there (EPUBCheck RSC-012, and a dead entry in the reader's
-    # menu). Drop the whole <li> of every link that pointed at a removed file.
+    # Remove dangling links to stripped pages/images from content XHTML and the
+    # EPUB3 nav document (EPUBCheck RSC-012, dead menu entries, broken images).
     for name in list(book["entries"]) + [n for n in changed if n not in book["entries"]]:
         if not name.lower().endswith((".xhtml", ".html", ".htm")):
             continue
         data = changed.get(name, book["entries"].get(name))
-        text = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
-        if not text or not _is_nav_doc(text):
+        if not data:
             continue
+        text = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
         try:
             soup = BeautifulSoup(text, "html.parser")
-            nav = soup.find("nav", attrs={"epub:type": "toc"}) or soup.find("nav", id="toc")
-            if nav is None:
-                continue
-            dropped = False
-            for a in nav.find_all("a", href=True):
-                if resolve_href(os.path.dirname(name), a["href"]) in targets:
+            doc_dir = os.path.dirname(name)
+            modified = False
+            for tag in list(soup.find_all(["img", "source"])):
+                src = tag.get("src")
+                if src and resolve_href(doc_dir, src) in target_set:
+                    tag.decompose()
+                    modified = True
+                    continue
+                srcset = tag.get("srcset")
+                if isinstance(srcset, str) and srcset.strip():
+                    kept = []
+                    changed_srcset = False
+                    for candidate in srcset.split(","):
+                        parts = candidate.strip().split()
+                        if not parts:
+                            continue
+                        if resolve_href(doc_dir, parts[0]) in target_set:
+                            changed_srcset = True
+                            continue
+                        kept.append(candidate.strip())
+                    if changed_srcset:
+                        modified = True
+                        if kept:
+                            tag["srcset"] = ", ".join(kept)
+                        else:
+                            tag.attrs.pop("srcset", None)
+                            if not tag.get("src"):
+                                tag.decompose()
+            nav = None
+            if _is_nav_doc(text):
+                nav = soup.find("nav", attrs={"epub:type": "toc"}) or soup.find("nav", id="toc")
+            for a in list(soup.find_all("a", href=True)):
+                href = a["href"]
+                if not href or resolve_href(doc_dir, href) not in target_set:
+                    continue
+                if nav is not None and a.find_parent("nav") is nav:
                     (a.find_parent("li") or a).decompose()
-                    dropped = True
-            if dropped:
+                else:
+                    a.unwrap()
+                modified = True
+            if modified:
                 out = str(soup).encode("utf-8")
                 if name in changed:
                     changed[name] = out
-                else:
+                elif name in book["entries"]:
                     book["entries"][name] = out
         except Exception:
             pass
+
+    # Stylesheets can also point at stripped images (background-image etc.).
+    url_re = re.compile(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""", re.IGNORECASE)
+    for name in list(book["entries"]) + [n for n in changed if n not in book["entries"]]:
+        if not name.lower().endswith(".css"):
+            continue
+        data = changed.get(name, book["entries"].get(name))
+        if not data:
+            continue
+        text = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
+        doc_dir = os.path.dirname(name)
+        hits = []
+
+        def repl(match):
+            url = match.group(1).strip()
+            if url and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url) \
+                    and resolve_href(doc_dir, url) in target_set:
+                hits.append(url)
+                return "none"
+            return match.group(0)
+
+        new_text = url_re.sub(repl, text)
+        if hits:
+            out = new_text.encode("utf-8")
+            if name in changed:
+                changed[name] = out
+            elif name in book["entries"]:
+                book["entries"][name] = out
     return targets
 
 
@@ -1289,11 +1364,14 @@ def _split_tag_parts(tag, soup, max_chars: int, max_words: int) -> list:
 
     def add_text(text):
         nonlocal cur_len, cur_w
+        if cur_len and (cur_len >= max_chars or (max_words and cur_w >= max_words)):
+            flush()
         while text:
             words = text.split(" ")
             limit_w = max_words - cur_w if (max_words and cur_w) else (max_words or 10 ** 9)
-            limit_c = max_chars - cur_len
-            if len(words) == 1 and _count_words(words[0]) > limit_w:
+            limit_c = max(1, max_chars - cur_len)
+            if len(words) == 1 and (len(words[0]) > limit_c
+                                    or _count_words(words[0]) > limit_w):
                 # Whitespace-free text (CJK) splits(" ") into one giant
                 # "word"; cut it by characters, preferring the last
                 # sentence-ending mark inside the window.
@@ -3763,8 +3841,8 @@ def translate_text(text, src, dst, model, temperature, max_tokens, timeout, glos
                         openrouter_delay=openrouter_delay, deepseek_delay=deepseek_delay,
                         **opencode_kw))
         return 0
-    except ServerError as e:
-        sys.stderr.write(f"Remote API unreachable ({e})\n")
+    except (ServerError, BackendRequest, RuntimeError) as e:
+        sys.stderr.write(f"Remote API failed: {e}\n")
         return 2
 
 
@@ -4580,7 +4658,7 @@ def build_glossary(book: dict, args) -> list:
                              provider=args.provider, openrouter_delay=getattr(args, "openrouter_delay", 0.0),
                              deepseek_delay=getattr(args, "deepseek_delay", 0.0),
                              **opencode_kw)
-        except ServerError as e:
+        except (ServerError, BackendRequest, RuntimeError) as e:
             print(f"  [warn] glossary call failed: {e}", file=sys.stderr)
             return ""
 

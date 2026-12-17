@@ -94,6 +94,21 @@ class TestChunking(unittest.TestCase):
         self.assertEqual(te._count_words("第一章"), 3)  # 3 CJK chars, no space
         self.assertEqual(te._count_words("第一章 朝"), 4)  # 4 CJK chars
 
+    def test_unbroken_token_respects_max_chars(self):
+        soup = BeautifulSoup("<p>" + "漢" * 2000 + "</p>", "html.parser")
+        chunks = te.build_chunks(list(te.iter_blocks(soup)), 1000, 0, soup)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(c[0].get_text()) <= 1000 for c in chunks))
+        self.assertEqual("".join(c[0].get_text() for c in chunks), "漢" * 2000)
+
+    def test_full_chunk_flushes_before_empty_inline_text(self):
+        soup = BeautifulSoup("<p>a b c d e<i></i>f</p>", "html.parser")
+        chunks = te.build_chunks(list(te.iter_blocks(soup)), 10 ** 6, 5, soup)
+        words = [te._count_words(" ".join(b.get_text(" ", strip=False) for b in c))
+                 for c in chunks]
+        self.assertTrue(all(w <= 5 for w in words), words)
+        self.assertEqual(sum(words), 6)
+
     def test_single_block_over_limit_is_split(self):
         """One oversized paragraph must be split into <=max_words parts, never
         sent whole (a 7000-word <p> used to become a single 7000-word chunk)."""
@@ -175,6 +190,32 @@ class TestEpubRoundTrip(unittest.TestCase):
             chap1 = book["entries"]["OEBPS/chap1.xhtml"].decode("utf-8")
             self.assertIn("第一章", chap1)
             self.assertIn("清晨", chap1)
+
+    def test_percent_encoded_opf_href_resolves(self):
+        container = (
+            "<?xml version='1.0' encoding='utf-8'?>\n"
+            "<container version='1.0' xmlns='urn:oasis:names:tc:opendocument:xmlns:container'>"
+            "<rootfiles><rootfile full-path='OEBPS/content.opf' "
+            "media-type='application/oebps-package+xml'/></rootfiles></container>")
+        opf = (
+            "<?xml version='1.0' encoding='utf-8'?>\n"
+            "<package xmlns='http://www.idpf.org/2007/opf' version='3.0'>"
+            "<metadata xmlns:dc='http://purl.org/dc/elements/1.1/'>"
+            "<dc:title>T</dc:title><dc:language>en</dc:language></metadata>"
+            "<manifest><item id='c1' href='chapter%201.xhtml' "
+            "media-type='application/xhtml+xml'/></manifest>"
+            "<spine><itemref idref='c1'/></spine></package>")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "space.epub")
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr(zipfile.ZipInfo("mimetype", (1980, 1, 1, 0, 0, 0)),
+                           "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+                z.writestr("META-INF/container.xml", container)
+                z.writestr("OEBPS/content.opf", opf)
+                z.writestr("OEBPS/chapter 1.xhtml", "<html><body><p>Hi</p></body></html>")
+            book = te.read_epub(path)
+            self.assertEqual(book["spine"], ["OEBPS/chapter 1.xhtml"])
+            self.assertEqual(te.epub_structure_problems(path), [])
 
 
 class TestCloudChain(unittest.TestCase):
@@ -370,6 +411,55 @@ class TestStripPublisher(unittest.TestCase):
         self.assertNotIn("lg", ids)
         self.assertNotIn("bn", ids)
         self.assertIn("hj", ids)
+
+    def test_strips_dangling_image_and_guide_references(self):
+        book = _metadata_book()
+        path = "OEBPS/content.opf"
+        oroot = te.ET.fromstring(book["entries"][path])
+        manifest = oroot.find(".//{*}manifest")
+        manifest.append(te.ET.fromstring(
+            '<item id="lg" href="images/logo.png" media-type="image/png"/>'))
+        metadata = oroot.find(".//{*}metadata")
+        metadata.append(te.ET.fromstring('<meta name="cover" content="lg"/>'))
+        guide = te.ET.SubElement(oroot, "{http://www.idpf.org/2007/opf}guide")
+        guide.append(te.ET.fromstring(
+            '<reference xmlns="http://www.idpf.org/2007/opf" type="copyright" '
+            'href="copyright.xhtml" title="Copyright"/>'))
+        book["entries"][path] = te.ET.tostring(oroot, encoding="utf-8", xml_declaration=True)
+        book["entries"]["OEBPS/images/logo.png"] = b"\x89PNG-logo"
+        book["entries"]["OEBPS/style.css"] = (
+            b'body { background: url("images/logo.png") no-repeat; }')
+        changed = {
+            "OEBPS/chap1.xhtml": (
+                b"<html><body><p>Text <img src='images/logo.png'/> "
+                b"<img src='images/hero.jpg' "
+                b"srcset='images/logo.png 2x, images/hero.jpg 1x'/> "
+                b"<a href='copyright.xhtml'>copyright</a></p></body></html>")
+        }
+        te.strip_publisher(book, changed, ("copyright", "logo"))
+        doc = changed["OEBPS/chap1.xhtml"].decode("utf-8")
+        self.assertNotIn("src='images/logo.png'", doc)
+        self.assertNotIn("href='copyright.xhtml'", doc)
+        self.assertIn('srcset="images/hero.jpg 1x"', doc)
+        self.assertIn("copyright", doc)
+        css = book["entries"]["OEBPS/style.css"].decode("utf-8")
+        self.assertNotIn("logo.png", css)
+        self.assertIn("none", css)
+        opf = book["entries"][path].decode("utf-8")
+        self.assertNotIn("copyright.xhtml", opf)
+        self.assertNotIn('content="lg"', opf)
+
+    def test_translate_text_reports_clean_error(self):
+        old = te.translate
+        te.translate = lambda **kw: (_ for _ in ()).throw(te.BackendRequest("quota"))
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                rc = te.translate_text("hi", "en", "vi", "m", 0.1, 10, 1, None, None)
+        finally:
+            te.translate = old
+        self.assertEqual(rc, 2)
+        self.assertIn("Remote API failed", err.getvalue())
 
 
 class TestDivFallbackBlocks(unittest.TestCase):
@@ -1502,6 +1592,99 @@ class TestPdf2EpubSplit(unittest.TestCase):
 
     def test_no_bookmarks(self):
         self.assertEqual(self.p2e.split_by_toc([], ["a"]), [])
+
+    def test_repeated_header_keeps_paragraph_breaks(self):
+        pages = [f"Para {i} one\n\nPara {i} two\n\nFOOTER" for i in range(6)]
+        out = self.p2e.strip_repeated_lines(pages)
+        self.assertEqual(out[0].strip(), "Para 0 one\n\nPara 0 two")
+        html = self.p2e.html_body(out[0])
+        self.assertEqual(html.count("<p>"), 2)
+
+    def test_short_pdf_strips_repeated_footer(self):
+        pages = [f"Text {i}\n\nFOOTER" for i in range(4)]
+        out = self.p2e.strip_repeated_lines(pages)
+        self.assertTrue(all("FOOTER" not in page for page in out))
+
+    def test_html_body_escapes_text(self):
+        self.assertEqual(self.p2e.html_body("A < B & C"), "<p>A &lt; B &amp; C</p>")
+
+    def test_common_suffix_numbered_and_single_names(self):
+        self.assertEqual(self.p2e.common_suffix(["Truyện A 01", "Truyện A 02"]),
+                         "Truyện A")
+        self.assertEqual(self.p2e.common_suffix(["Hồi 1 - Series", "Hồi 2 - Series"]),
+                         "Series")
+        self.assertEqual(self.p2e.common_suffix(["Series 1 - Chapter", "Series 2 - Chapter"]),
+                         "Series")
+        self.assertEqual(self.p2e.common_suffix(["Only One"]), "")
+        # Generic chapter words and numeric-only tails are not series labels.
+        self.assertEqual(self.p2e.common_suffix(["Hồi 1", "Hồi 2"]), "")
+        self.assertEqual(self.p2e.common_suffix(["A 1", "B 1"]), "")
+        self.assertEqual(self.p2e._strip_series_label("Hồi Thứ 1 (Nhất): A", "Hồi"),
+                         "Hồi Thứ 1 (Nhất): A")
+        self.assertEqual(self.p2e._strip_series_label("Series - Hồi 1", "Series"),
+                         "Hồi 1")
+
+    def test_make_cover_creates_missing_output_dir(self):
+        old_render = self.p2e.render_cover
+
+        def fake_render(pdf, png):
+            with open(png, "wb") as f:
+                f.write(b"png")
+            return True
+
+        self.p2e.render_cover = fake_render
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = os.path.join(tmp, "newdir", "book.epub")
+                cover = self.p2e._make_cover("in.pdf", out)
+                self.assertIsNotNone(cover)
+                self.assertTrue(os.path.exists(cover))
+                self.p2e._remove_cover(cover)
+                self.assertFalse(os.path.exists(cover))
+        finally:
+            self.p2e.render_cover = old_render
+
+    def test_build_epub_writes_atomically(self):
+        mod = self.p2e.epub
+
+        class FakeBook:
+            def __init__(self):
+                self.toc = ()
+                self.spine = []
+            def set_identifier(self, *_a): pass
+            def set_title(self, *_a): pass
+            def set_language(self, *_a): pass
+            def add_author(self, *_a): pass
+            def add_item(self, *_a): pass
+            def set_cover(self, *_a): pass
+
+        class FakeItem:
+            def __init__(self, *a, **kw):
+                self.content = ""
+            def add_link(self, *a, **kw): pass
+
+        mod.EpubBook = FakeBook
+        mod.EpubItem = FakeItem
+        mod.EpubHtml = FakeItem
+        mod.EpubNcx = FakeItem
+        mod.EpubNav = FakeItem
+        mod.Link = lambda *a, **kw: None
+
+        def boom(path, book, opts):
+            with open(path, "wb") as f:
+                f.write(b"partial")
+            raise RuntimeError("write failed")
+
+        mod.write_epub = boom
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "out.epub")
+            with open(out, "wb") as f:
+                f.write(b"old")
+            with self.assertRaises(RuntimeError):
+                self.p2e.build_epub("T", "", [("Ch", ["text"])], None, out)
+            with open(out, "rb") as f:
+                self.assertEqual(f.read(), b"old")
+            self.assertFalse(any(n.startswith(".tmp-epub-") for n in os.listdir(tmp)))
 
 
 class TestCacheMetaAndAtomic(unittest.TestCase):
@@ -2780,3 +2963,17 @@ class TestRetryHelper(unittest.TestCase):
             raise te.urllib.error.URLError("no route")
         with self.assertRaises(te.ServerError):
             self._call(no_net)
+
+
+class TestEnvKeys(unittest.TestCase):
+    def test_collect_env_keys_ignores_nonnumeric_suffix(self):
+        env = {
+            "OPENROUTER_API_KEY": "first",
+            "OPENROUTER_API_KEY_2": "second",
+            "OPENROUTER_API_KEY__3": "third",
+            "OPENROUTER_API_KEY_BACKUP": "ignored",
+            "OPENROUTER_API_KEYFILE": "ignored",
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(te._collect_env_keys("OPENROUTER_API_KEY"),
+                             ["first", "second", "third"])

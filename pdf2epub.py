@@ -7,7 +7,7 @@ Cách dùng:
     python pdf2epub.py thu_muc/ -o truyen.epub     # gộp tất cả PDF trong thư mục,
                                                    # mỗi file là một chương
     python pdf2epub.py thu_muc/ --each             # mỗi PDF thành 1 EPUB riêng,
-                                                   # tên: "{series} WN {số} - {tên chương}"
+                                                   # tên: "{series} {số} - {tên chương}"
     python pdf2epub.py thu_muc/ --each --series "Tên Bộ Truyện WN"
     python pdf2epub.py thu_muc/ -o truyen.epub --sort-date  # sắp theo ngày sửa
 
@@ -25,6 +25,7 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 import unicodedata
 import uuid
 
@@ -41,13 +42,6 @@ def natural_key(name: str) -> list:
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
-def clean_name(name: str) -> str:
-    """Làm sạch tên chương để dùng làm id trong EPUB."""
-    name = re.sub(r"[^\w\s-]", "", name, flags=re.UNICODE)
-    name = re.sub(r"\s+", "_", name.strip())
-    return name or "chapter"
-
-
 def list_pdfs(directory: str) -> list:
     return sorted(
         (os.path.join(directory, f) for f in os.listdir(directory) if f.lower().endswith(".pdf")),
@@ -55,12 +49,50 @@ def list_pdfs(directory: str) -> list:
     )
 
 
+_GENERIC_SERIES_LABELS = {
+    "hồi", "chương", "phần", "kết", "tập", "quyển",
+    "chapter", "chap", "part", "volume", "vol", "book",
+}
+
+
+def _valid_series_label(label: str) -> bool:
+    return (len(label) >= 2 and not label.isdigit()
+            and label.casefold() not in _GENERIC_SERIES_LABELS
+            and bool(re.search(r"[^\W\d_]", label, re.UNICODE)))
+
+
 def common_suffix(names: list) -> str:
-    """Phần đuôi chung của các tên (dùng để suy ra tên bộ truyện)."""
-    if not names:
+    """Shared series label from file stems.
+
+    Prefer a common suffix (e.g. "... - Series"), then fall back to the common
+    prefix with its trailing chapter number removed (e.g. "Series 01",
+    "Series 02" -> "Series"). Generic chapter words and numeric-only tails are
+    ignored; a single name has no shared label.
+    """
+    if len(names) < 2:
         return ""
     rev = [n[::-1] for n in names]
-    return os.path.commonprefix(rev)[::-1].strip(" _-–")
+    suffix = os.path.commonprefix(rev)[::-1].strip(" _-–")
+    if suffix and _valid_series_label(suffix):
+        return suffix
+    prefix = os.path.commonprefix(names)
+    prefix = re.sub(r"[\s_\-–]*\d+\s*$", "", prefix).strip(" _-–")
+    return prefix if _valid_series_label(prefix) else ""
+
+
+def _strip_series_label(text: str, label: str) -> str:
+    """Strip label from text only at a non-alphanumeric boundary."""
+    if not text or not _valid_series_label(label):
+        return text
+    if text.endswith(label):
+        head = text[: -len(label)]
+        if not head or not head[-1].isalnum():
+            return head.strip(" _-–")
+    if text.startswith(label):
+        tail = text[len(label):]
+        if not tail or not tail[0].isalnum():
+            return tail.strip(" _-–")
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -138,8 +170,10 @@ def strip_repeated_lines(pages: list) -> list:
     counts: dict = {}
     for text in pages:
         for line in set(text.splitlines()):
+            if not line.strip():
+                continue
             counts[line] = counts.get(line, 0) + 1
-    threshold = max(5, int(len(pages) * 0.3))
+    threshold = max(2, int(len(pages) * 0.3))
     repeated = {line for line, n in counts.items() if n >= threshold}
     if not repeated:
         return pages
@@ -276,7 +310,7 @@ def html_body(text: str) -> str:
     for block in re.split(r"\n\s*\n", text):
         lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
         if lines:
-            paragraphs.append("<p>" + " ".join(lines) + "</p>")
+            paragraphs.append("<p>" + html.escape(" ".join(lines)) + "</p>")
     return "\n".join(paragraphs)
 
 
@@ -342,14 +376,51 @@ def build_epub(title: str, author: str, chapters, cover_png: str | None, out_pat
     spine += epub_items  # truyền object item để ebooklib ghi đúng id trong manifest
     book.spine = spine
 
-    epub.write_epub(out_path, book, {})
-    if cover_png and os.path.exists(cover_png):
-        os.remove(cover_png)
+    folder = os.path.dirname(os.path.abspath(out_path)) or "."
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-epub-", suffix=".epub", dir=folder)
+    os.close(fd)
+    try:
+        epub.write_epub(tmp, book, {})
+        os.replace(tmp, out_path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ---------------------------------------------------------------------------
 # Logic chính
 # ---------------------------------------------------------------------------
+
+def _make_cover(pdf_path: str, out_path: str) -> str | None:
+    """Render a temporary cover PNG next to out_path; caller removes it."""
+    folder = os.path.dirname(os.path.abspath(out_path)) or "."
+    try:
+        os.makedirs(folder, exist_ok=True)
+        fd, cover_png = tempfile.mkstemp(prefix=".pdf2epub-cover-", suffix=".png", dir=folder)
+        os.close(fd)
+    except OSError:
+        return None
+    if not render_cover(pdf_path, cover_png):
+        try:
+            os.unlink(cover_png)
+        except OSError:
+            pass
+        return None
+    return cover_png
+
+
+def _remove_cover(path: str | None) -> None:
+    if not path:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
 
 def convert_single(pdf_path: str, out_path: str, cover: bool, title: str | None = None) -> None:
     meta = pdf_metadata(pdf_path)
@@ -367,13 +438,11 @@ def convert_single(pdf_path: str, out_path: str, cover: bool, title: str | None 
             for i in range(0, len(pages), chunk)
         ]
 
-    cover_png = None
-    if cover:
-        cover_png = os.path.join(os.path.dirname(out_path), ".pdf2epub_cover.png")
-        if not render_cover(pdf_path, cover_png):
-            cover_png = None
-
-    build_epub(title or meta["title"], meta["author"], chapters, cover_png, out_path)
+    cover_png = _make_cover(pdf_path, out_path) if cover else None
+    try:
+        build_epub(title or meta["title"], meta["author"], chapters, cover_png, out_path)
+    finally:
+        _remove_cover(cover_png)
     print(f"Đã tạo: {out_path} ({len(chapters)} mục lục, {sum(1 for p in pages if p)} trang văn bản)")
 
 
@@ -395,9 +464,7 @@ def convert_batch(directory: str, out_path: str, sort_date: bool, cover: bool) -
         if not pages:
             print(f"CẢNH BÁO: bỏ qua '{os.path.basename(pdf_path)}' (không có văn bản, cần OCR)")
             continue
-        name = stem
-        if suffix and name.endswith(suffix):
-            name = name[: -len(suffix)].strip(" _-–")
+        name = _strip_series_label(stem, suffix) or stem
         name = re.sub(r"_\s+", ": ", name)
         chapters.append((name, pages))
         print(f"  + {os.path.basename(pdf_path)} ({len(pages)} trang)")
@@ -405,13 +472,11 @@ def convert_batch(directory: str, out_path: str, sort_date: bool, cover: bool) -
     if not chapters:
         sys.exit("LỖI: Không có file nào trích xuất được văn bản.")
 
-    cover_png = None
-    if cover:
-        cover_png = os.path.join(os.path.dirname(out_path), ".pdf2epub_cover.png")
-        if not render_cover(pdfs[0], cover_png):
-            cover_png = None
-
-    build_epub(title, first_meta["author"], chapters, cover_png, out_path)
+    cover_png = _make_cover(pdfs[0], out_path) if cover else None
+    try:
+        build_epub(title, first_meta["author"], chapters, cover_png, out_path)
+    finally:
+        _remove_cover(cover_png)
     print(f"Đã tạo: {out_path} ({len(chapters)} chương)")
 
 
@@ -430,14 +495,13 @@ def convert_each(directory: str, series: str, cover: bool) -> None:
     stems_nfc = [
         unicodedata.normalize("NFC", os.path.splitext(os.path.basename(p))[0]) for p in pdfs
     ]
-    raw_tail = os.path.commonprefix([s[::-1] for s in stems_nfc])[::-1].strip()
+    raw_tail = common_suffix(stems_nfc).strip()
     series = series or raw_tail.strip(" _-–")
 
     for idx, pdf_path in enumerate(pdfs, start=1):
         meta = pdf_metadata(pdf_path)
         t = unicodedata.normalize("NFC", meta["title"] or "")
-        if raw_tail and t.endswith(raw_tail):
-            t = t[: -len(raw_tail)].strip(" -–")
+        t = _strip_series_label(t, raw_tail) or t
 
         m = re.match(r"^(Hồi Thứ|Phần Kết Thứ)\s*(\d+)\s*\([^)]*\)\s*:\s*(.*)$", t)
         if m:
