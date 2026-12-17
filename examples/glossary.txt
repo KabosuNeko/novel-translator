@@ -1,9 +1,11 @@
 # ==============================================================================
 # glossary.txt — BẢNG THUẬT NGỮ & TÊN RIÊNG CHUẨN (mẫu cho một bộ truyện)
 # ==============================================================================
-# Mỗi dòng:  <Tên/Thuật ngữ GỐC><TAB><Bản dịch tiếng Việt>
+# Mỗi dòng:  <Tên/Thuật ngữ GỐC>[|alias...]<TAB><Bản dịch tiếng Việt>[<TAB>policy]
 #   * TAB thật (không phải dấu cách) — dòng bắt đầu bằng "#" là comment.
 #   * Model BẮT BUỘC dùng đúng bản dịch này ở MỌI lần xuất hiện, không tự đổi.
+#   * Policy tùy chọn (cột 3): hard_locked (mặc định), preferred,
+#     forbidden (cột 2 là các cách viết CẤM, phân tách bằng |), context_dependent.
 # Dùng:  python translate_epub.py truyen.epub --glossary examples/glossary.txt
 # (Để script sinh nháp tự động: --build-glossary rồi duyệt/sửa tay file này.)
 #

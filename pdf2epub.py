@@ -31,8 +31,6 @@ import uuid
 import pymupdf  # PyMuPDF
 from ebooklib import epub
 
-VERSION = "1.0.0"
-
 
 # ---------------------------------------------------------------------------
 # Tiện ích
@@ -103,7 +101,8 @@ def _line_from_chars(chars: list) -> str:
 
 
 def extract_pages(pdf_path: str) -> list:
-    """Trả về list văn bản từng trang. Trang trống được bỏ qua.
+    """Trả về list văn bản từng trang, MỖI trang PDF đúng 1 phần tử (trang trống
+    = ""), để số trang của bookmark trỏ đúng trang (xem split_by_toc).
 
     Dùng rawdict để đọc từng ký tự kèm tọa độ, tái dựng khoảng trắng
     theo khoảng cách glyph (xem _line_from_chars). Mỗi block = một đoạn
@@ -126,9 +125,7 @@ def extract_pages(pdf_path: str) -> list:
                 block_text = "\n".join(ln for ln in lines_out if ln.strip())
                 if block_text:
                     blocks_out.append(block_text)
-            text = "\n\n".join(blocks_out)
-            if text.strip():
-                pages.append(text.strip())
+            pages.append("\n\n".join(blocks_out).strip())
     return pages
 
 
@@ -146,11 +143,29 @@ def strip_repeated_lines(pages: list) -> list:
     repeated = {line for line, n in counts.items() if n >= threshold}
     if not repeated:
         return pages
+    # Giữ nguyên số phần tử (trang chỉ có header thành "") để bookmark không lệch.
     return [
         "\n".join(ln for ln in text.splitlines() if ln not in repeated)
         for text in pages
-        if any(ln not in repeated for ln in text.splitlines())
     ]
+
+
+def split_by_toc(toc: list, pages: list) -> list:
+    """(tên, các trang) theo bookmark cấp 1; [] nếu không có bookmark.
+
+    Trang trước bookmark đầu tiên (lời tựa...) thành một phần riêng thay vì bị
+    bỏ. Bookmark không phân giải được có page_no -1 → coi như trang đầu.
+    """
+    starts = [(name, max(0, page_no - 1)) for level, name, page_no in toc if level == 1]
+    if not starts:
+        return []
+    chapters = []
+    if any(pages[:starts[0][1]]):
+        chapters.append(("Mở đầu", pages[:starts[0][1]]))
+    for i, (name, start) in enumerate(starts):
+        end = starts[i + 1][1] if i + 1 < len(starts) else len(pages)
+        chapters.append((name, pages[start:end]))
+    return chapters
 
 
 def pdf_metadata(pdf_path: str) -> dict:
@@ -339,23 +354,12 @@ def build_epub(title: str, author: str, chapters, cover_png: str | None, out_pat
 def convert_single(pdf_path: str, out_path: str, cover: bool, title: str | None = None) -> None:
     meta = pdf_metadata(pdf_path)
     pages = strip_repeated_lines(extract_pages(pdf_path))
-    if not pages:
+    if not any(pages):
         sys.exit(f"LỖI: '{pdf_path}' không có văn bản trích xuất được (có thể là bản scan, cần OCR).")
 
     # Nếu PDF có bookmark, nhóm trang theo bookmark; nếu không, mỗi 20 trang một phần.
     with pymupdf.open(pdf_path) as doc:
-        toc = doc.get_toc()
-
-    chapters = []
-    if toc:
-        for level, name, page_no in toc:
-            if level == 1:
-                start = page_no - 1
-                chapters.append([name, start])
-        if chapters:
-            for i, (name, start) in enumerate(chapters):
-                end = chapters[i + 1][1] if i + 1 < len(chapters) else len(pages)
-                chapters[i] = (name, pages[start:end])
+        chapters = split_by_toc(doc.get_toc(), pages)
     if not chapters:
         chunk = 20
         chapters = [
@@ -370,7 +374,7 @@ def convert_single(pdf_path: str, out_path: str, cover: bool, title: str | None 
             cover_png = None
 
     build_epub(title or meta["title"], meta["author"], chapters, cover_png, out_path)
-    print(f"Đã tạo: {out_path} ({len(chapters)} mục lục, {len(pages)} trang văn bản)")
+    print(f"Đã tạo: {out_path} ({len(chapters)} mục lục, {sum(1 for p in pages if p)} trang văn bản)")
 
 
 def convert_batch(directory: str, out_path: str, sort_date: bool, cover: bool) -> None:
@@ -387,7 +391,7 @@ def convert_batch(directory: str, out_path: str, sort_date: bool, cover: bool) -
 
     chapters = []
     for pdf_path, stem in zip(pdfs, stems):
-        pages = strip_repeated_lines(extract_pages(pdf_path))
+        pages = [p for p in strip_repeated_lines(extract_pages(pdf_path)) if p]
         if not pages:
             print(f"CẢNH BÁO: bỏ qua '{os.path.basename(pdf_path)}' (không có văn bản, cần OCR)")
             continue
@@ -416,7 +420,8 @@ def convert_each(directory: str, series: str, cover: bool) -> None:
 
     Số chương và tên chương lấy từ metadata PDF gốc (có dấu tiếng Việt
     đầy đủ), chuẩn hóa NFC: "Hồi Thứ 1 (Nhất): Tối Nhược..." →
-    "Shinja Zero WN 1 - Tối Nhược...". File kết truyện → "… WN Kết N".
+    "<series> 1 - Tối Nhược...". File kết truyện → "<series> Kết N".
+    Không có --series thì dùng phần đuôi chung của tên file.
     """
     pdfs = list_pdfs(directory)
     if not pdfs:
@@ -426,6 +431,7 @@ def convert_each(directory: str, series: str, cover: bool) -> None:
         unicodedata.normalize("NFC", os.path.splitext(os.path.basename(p))[0]) for p in pdfs
     ]
     raw_tail = os.path.commonprefix([s[::-1] for s in stems_nfc])[::-1].strip()
+    series = series or raw_tail.strip(" _-–")
 
     for idx, pdf_path in enumerate(pdfs, start=1):
         meta = pdf_metadata(pdf_path)
@@ -442,7 +448,7 @@ def convert_each(directory: str, series: str, cover: bool) -> None:
             label = f"{idx}"
             title_part = re.sub(r"_\s+", ": ", t) or f"Phần {idx}"
 
-        book_title = f"{series} {label} - {title_part}"
+        book_title = f"{series} {label} - {title_part}".strip()
         base = re.sub(r'[\\/:*?"<>|]', "", book_title)
         base = re.sub(r"\s{2,}", " ", base).strip(" .")
         out = os.path.join(directory, base + ".epub")
@@ -468,8 +474,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--series",
-        default="Shinja Zero WN",
-        help="Tiền tố tên file khi dùng --each (mặc định: 'Shinja Zero WN')",
+        default=None,
+        help="Tiền tố tên file khi dùng --each (mặc định: phần đuôi chung của tên các file PDF)",
     )
     parser.add_argument(
         "--no-cover",

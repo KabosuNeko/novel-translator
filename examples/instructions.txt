@@ -21,8 +21,10 @@
 
 [TÊN RIÊNG VÀ THUẬT NGỮ]
 - Tên riêng, địa danh, chức danh, tên kỹ năng/vật phẩm: dùng đúng glossary nếu có.
-- Không có trong glossary thì giữ nguyên cách viết gốc (roman) ở lần đầu, các lần
-  sau dùng thống nhất đúng một cách viết — không đổi cách viết giữa các chương.
+- Không có trong glossary thì: nguồn tiếng Anh giữ nguyên cách viết gốc; tên
+  tiếng Trung viết theo âm Hán Việt (张伟 → Trương Vĩ), không dùng pinyin; tên
+  tiếng Nhật viết romaji Hepburn (佐藤 → Satou). Dùng thống nhất đúng một cách
+  viết — không đổi cách viết giữa các chương.
 - Thuật ngữ hệ thống/game (System, Skill, Level, Quest...): dịch nghĩa, viết hoa
   theo quy ước tiếng Việt, và dùng thống nhất từ đầu đến cuối.
 - Từ tượng thanh/tượng hình tiếng Nhật: chuyển thành cách diễn đạt tiếng Việt
@@ -31,6 +33,9 @@
 [XƯNG HÔ]
 - Theo cast.txt nếu có; không có thì chọn trung tính và giữ nguyên suốt tác phẩm.
 - Xưng hô phải đúng cả hai chiều giữa hai nhân vật và không đổi giữa các chương.
+- Tách tự xưng của người nói và cách gọi người nghe; chiều ngược lại là quy tắc riêng.
+- Lời kể, suy nghĩ nội tâm và cách gọi người thứ ba không tạo quy tắc xưng hô trực
+  tiếp; người nghe là một nhóm khác với một cá nhân; không rõ thì chọn cách trung tính.
 - Lời kể (narration) dùng ngôi theo bản gốc, không tự đổi P.O.V.
 
 [GIỮ NGUYÊN]

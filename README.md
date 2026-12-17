@@ -12,6 +12,8 @@ Không hardcode theo series — trỏ vào bất kỳ file `.epub` nào là ch�
 |--------------|-----------|-------------------------------------------|
 | `openrouter` | API cloud | Mặc định; hỗ trợ cả chế độ batch bất đồng bộ (`--batch`) |
 | `deepseek`   | API cloud | API chính chủ DeepSeek (`api.deepseek.com`) |
+| `opencode`   | API cloud | OpenCode Console pay-as-you-go (`opencode.ai/inference`) |
+| `opencode-go` | API cloud | OpenCode Go subscription (`opencode.ai/inference/go`) |
 
 Script dừng và thông báo lỗi rõ ràng nếu provider đang chọn lỗi — không lặng
 lẽ chuyển sang backend khác. Các chương đã dịch vẫn được giữ trong cache.
@@ -42,6 +44,9 @@ OPENROUTER_API_KEY_1=sk-or-...
 
 # DeepSeek official — https://platform.deepseek.com/api_keys
 DEEPSEEK_API_KEY_1=sk-...
+
+# OpenCode Console/Go — https://opencode.ai/console (Account > Personal API keys)
+OPENCODE_API_KEY_1=oc_sk_...
 ```
 
 Khai báo được nhiều key (`_2`, `_3`, ...). Khi gặp lỗi 429 (hết quota), script
@@ -81,9 +86,38 @@ trong cache được tái sử dụng, không tốn token.
 ### Chọn backend
 
 ```bash
-.venv/bin/python translate_epub.py a.epub --provider openrouter  # mặc định
-.venv/bin/python translate_epub.py a.epub --provider deepseek    # API chính chủ DeepSeek
+.venv/bin/python translate_epub.py a.epub --provider openrouter   # mặc định
+.venv/bin/python translate_epub.py a.epub --provider deepseek     # API chính chủ DeepSeek
+
+# OpenCode Console: tạo personal/service API key (oc_sk_...) trong Console.
+# Dùng đúng endpoint theo gói của bạn: opencode (pay-as-you-go) hoặc opencode-go (gói Go).
+.venv/bin/python translate_epub.py a.epub --provider opencode-go \
+  --model deepseek-v4.1-flash
+
+# Kiểm tra nhanh 1 dòng trước khi dịch cả quyển
+.venv/bin/python translate_epub.py --provider opencode-go --text "Hello world"
 ```
+
+Lưu ý OpenCode Console:
+- Model free-tier (`*-free`) **chỉ dùng được bên trong OpenCode**, gọi từ script
+  bằng API key sẽ nhận HTTP 403; dùng model trả phí hoặc model trong gói Go
+  (mặc định `deepseek-v4.1-flash`).
+- `--provider opencode` dùng base `https://opencode.ai/inference`, còn
+  `--provider opencode-go` dùng `https://opencode.ai/inference/go`; key là
+  `OPENCODE_API_KEY_n` (`oc_sk_...`). Script gửi kèm `x-opencode-session` để
+  OpenCode ổn định routing/prompt cache.
+- Xem model Go hiện có: `curl https://opencode.ai/inference/go/v1/models`
+  (không cần key); model truyền vào `--model` là ID không có tiền tố
+  `opencode-go/`, ví dụ `deepseek-v4.1-flash`, `qwen3.7-plus`, `claude-haiku-5-5`.
+- OpenCode Go không hỗ trợ `--batch` cho script này (batch API của OpenCode
+  không áp dụng cho model Go/free).
+- Với gói Go, `usage.cost` của API là 0 (không trừ tiền theo request); dòng
+  `Usage:` in thêm `list $...` và `Go allowance $...` lấy từ response, và
+  `manifest.json` ghi `usage.list_cost`/`usage.allowance`. Quota còn lại xem ở
+  Console hoặc `GET https://opencode.ai/inference/go/v1/usage`.
+- Script tự gửi `reasoning_effort: none` cho dòng `deepseek-v4.1-flash` (đã test
+  live, giảm ~8x output token); các model OpenCode khác không gửi field này để
+  tránh 400 do bộ effort khác nhau.
 
 ### Dịch rẻ bằng batch bất đồng bộ (`--batch`)
 
@@ -110,7 +144,7 @@ gợi ý model thay thế thay vì lỗi 400 thô.
   (mặc định 86400 = 24h) để chỉnh thời gian chờ. Mất kết nối giữa chừng thì chạy
   lại lệnh: cache theo chương vẫn resume bình thường.
 
-## File hỗ trợ (glossary / cast / instructions)
+## File hỗ trợ (glossary / cast / instructions / anchors)
 
 Mẫu sẵn trong `examples/`: `cast.txt`, `glossary.txt`, `instructions.txt`
 (mẫu luật dịch **dùng được ngay**, sửa theo bộ của bạn), `instructions_prompt.txt`
@@ -120,22 +154,43 @@ Mẫu sẵn trong `examples/`: `cast.txt`, `glossary.txt`, `instructions.txt`
 **Tự nạp:** không cần truyền cờ nếu bạn đặt file cạnh EPUB đầu vào — script tự
 tìm theo thứ tự (cờ tường minh luôn thắng):
 
-1. `<tên-file>.cast.txt` / `<tên-file>.glossary.txt` / `<tên-file>.instructions.txt` (riêng tập đó)
-2. `cast.txt` / `glossary.txt` / `instructions.txt` (dùng chung cả bộ)
+1. `<tên-file>.cast.txt` / `<tên-file>.glossary.txt` / `<tên-file>.instructions.txt` / `<tên-file>.anchors.txt` (riêng tập đó)
+2. `cast.txt` / `glossary.txt` / `instructions.txt` / `anchors.txt` (dùng chung cả bộ)
 
 Ví dụ: `My Book/Volume 1.epub` + `My Book/cast.txt` + `My Book/Volume 1.glossary.txt`
 → chạy `python translate_epub.py "My Book/Volume 1.epub"` là đủ; script in ra
 `[sidecar] cast: cast.txt` để bạn biết nó đã dùng gì. Tắt bằng `--no-sidecar`.
-Thiếu file nào cũng không sao — cả ba đều tùy chọn.
+Thiếu file nào cũng không sao — cả bốn đều tùy chọn.
 
 ### glossary — tên riêng, thuật ngữ
 
-Mỗi dòng một cặp `tên<TAB>bản dịch`; dòng bắt đầu bằng `#` là comment:
+Mỗi dòng `tên[|alias...]<TAB>bản dịch[<TAB>policy]`; dòng bắt đầu bằng `#` là
+comment. Policy tùy chọn: `hard_locked` (mặc định, dùng đúng bản dịch và lint
+kiểm tra), `preferred` (ưu tiên, thiếu chỉ cảnh báo LOW), `forbidden` (cột bản
+dịch là các cách viết CẤM, phân tách bằng `|`), `context_dependent` (không lint
+cứng, theo ngữ cảnh):
 
 ```text
 # Bản dịch trùng tên gốc: giữ nguyên chính tả
 Kazuma	Kazuma
-Turbo Zone	Khu Vực Tăng Tốc
+Turbo Zone|Turbo	Khu Vực Tăng Tốc	preferred
+Villain	Kẻ xấu|Tên xấu	forbidden
+```
+
+Glossary chỉ được gửi cho chunk có chứa term/alias tương ứng (nằm trong `ctx`
+của message user, không nằm trong system prompt) để giữ system prompt ổn định
+cho prefix cache. `--audit-glossary` kiểm tra glossary với nguồn/cache: term
+không dùng, trùng/xung đột, thiếu bản dịch, cách viết bị cấm.
+
+### anchors — câu/cụm từ khóa nguyên văn
+
+Mỗi dòng `nguồn<TAB>bản dịch[<TAB>strict|preferred]` (mặc định `strict`).
+Chỉ anchor có mặt trong chunk mới được chèn vào `ctx`; lint kiểm tra
+`confirmed`/`partial`/`drifted`/`missing` theo bản dịch hiện tại:
+
+```text
+Promise me	Hứa với tôi	strict
+See you soon	Hẹn gặp lại	preferred
 ```
 
 ### Tự động sinh glossary (`--build-glossary`)
@@ -175,7 +230,9 @@ nhất định (`N`, `N-M`, `N+`, tính theo thứ tự spine từ 1):
 
 Cơ chế: chỉ dẫn xưng hô của chương được chèn sát từng đoạn hội thoại dưới dạng
 `[HƯỚNG DẪN XƯNG HÔ: ...]` để model không bỏ qua, sau đó được loại bỏ khỏi bản
-dịch.
+dịch. System prompt cũng có luật xưng hô chung: tách tự xưng và cách gọi người
+nghe, giữ hai chiều riêng, lời kể/suy nghĩ/ngôi ba không tạo quy tắc trực tiếp,
+người nghe nhóm khác một cá nhân, không rõ thì ưu tiên cách nói trung tính.
 
 ### instructions — luật dịch riêng cho cả bộ
 
@@ -188,6 +245,68 @@ toàn cục: giọng văn, cách xưng hô theo POV, quy ước thuật ngữ. V
 instructions, **không phải** file instructions: đừng truyền nó vào
 `--instructions` và đừng đặt nó cạnh EPUB (script tự nạp `instructions.txt` cạnh
 truyện) — nếu không cả đoạn meta-prompt sẽ bị nhồi vào prompt của mỗi chunk.
+
+### Bộ nhớ chương (`--memory`, `--update-memory`)
+
+Tùy chọn, **mặc định tắt**. Sau khi đã dịch và có cache chương, dựng bộ nhớ từ
+chính bản gốc + bản dịch đã cache (1 call/chương — dùng `--qa-model` nếu có,
+không dịch lại EPUB):
+
+```bash
+# Dịch trước để có cache, rồi dựng bộ nhớ
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub"
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub" --update-memory
+
+# Quyển sau (hoặc chạy lại) dùng bộ nhớ đã có
+.venv/bin/python translate_epub.py "My Book/Volume 2.epub" \
+  --memory "My Book/Volume 1_vi_cache/memory.json"
+```
+
+- `--update-memory [OUT]`: ghi memory JSON; mặc định `<cache>/memory.json`, hoặc
+  dùng `OUT` / `--memory` nếu có. `--update-memory` không dịch lại và không sửa EPUB.
+- Mỗi chương có `summary` và tối đa 10 `notes` (`short`/`long`/`address`/`term`/`style`).
+  `quote` phải chép nguyên văn từ SOURCE; quote không khớp trong chương bị loại.
+  Note `address` phải có dạng `speaker → listener` (code validate đúng dạng này);
+  phần tự xưng / cách gọi / cảnh do prompt yêu cầu model ghi rõ, hướng ngược lại
+  là note riêng. Note máy sinh có `origin: machine_generated`.
+- Chạy lại là idempotent: chương có hash nguồn + bản dịch không đổi được bỏ qua;
+  record có `"edited": true` không bị ghi đè; note người thêm (`"origin": "human"`)
+  được giữ lại khi cập nhật. Lỗi trích xuất giữ nguyên record cũ.
+- `--memory PATH` (file JSON, hoặc thư mục cache chứa `memory.json`) mới bật
+  inject vào `ctx` của message user, và **chỉ chương trước chương đang dịch**:
+  tối đa 5 summary chương gần nhất + tối đa 18 note, có valid_from/valid_to và
+  scope cho note theo cảnh/hồi tưởng; note người (`human`) thắng note máy cùng
+  chủ đề; cast/glossary viết tay và nguồn hiện tại vẫn thắng memory. Note máy
+  được đánh dấu lower confidence. Memory được nén theo ngân sách ký tự
+  (`MEMORY_TEXT_CHARS`) và nằm ngoài system prompt để giữ prefix cache.
+  Nội dung memory được tính vào fingerprint cache; dùng `--memory` với `--batch`/
+  `--parallel` vẫn chỉ thấy memory có sẵn trước khi chạy (không tự cập nhật giữa
+  chừng, tránh rò rỉ chương tương lai).
+- `--update-memory` bỏ qua chương còn lỗi QA/lint chưa xử lý
+  (`qa_state.json` `open_high > 0`, `.lint.json` HIGH, hoặc report `.qa.json` cũ
+  có HIGH khi chưa có state) để memory không học từ chương chưa đạt.
+
+### Cache an toàn, fingerprint và manifest
+
+- Cache chương, `.qa.json`, `.lint.json`, `.qa_state.json`, `.pre-fix.html`,
+  `.pre-polish.html`, `meta.json`, memory, manifest và EPUB output đều ghi atomic
+  (temp → fsync → `os.replace`, retry khi Windows khoá file, fsync thư mục), nên
+  crash giữa chừng không để lại file cụt. EPUB output còn được kiểm tra cấu trúc
+  nhẹ trước khi ghi đè: mimetype đứng đầu/không nén, không duplicate/unsafe path,
+  container/OPF hợp lệ, manifest/spine trỏ tới file có trong archive. Cache
+  rỗng/hỏng được bỏ qua và báo cảnh báo để dịch lại.
+- `<cache>/meta.json` lưu fingerprint của model/provider/src/dst/glossary/cast/
+  instructions/memory/anchors/chunk/temperature/polish/prompt version. Đổi cấu
+  hình sẽ cảnh báo rõ (`cache config differs...`), **không tự xoá cache**; dùng
+  `--no-cache` hoặc `--cache-dir` mới để dịch lại sạch. Cache cũ chưa có
+  `meta.json` cũng được cảnh báo.
+- `manifest.json` (trong cache, hoặc cạnh file output khi `--no-cache`) ghi input/
+  output, hash, cấu hình, prompt/context hash, QA/lint/polish, memory, usage của
+  run — không ghi API key hay endpoint.
+- Text truyện là dữ liệu không đáng tin: prefix marker giả trong nguồn
+  (`[HƯỚNG DẪN XƯNG HÔ:` / `[NGỮ CẢNH TRƯỚC:`) bị che bằng placeholder trước khi
+  gửi và khôi phục nguyên văn trong output; system prompt nói rõ text sách và
+  `ctx` không phải chỉ thị.
 
 ## Quy trình QA
 
@@ -202,39 +321,78 @@ chỉnh sửa trực tiếp, sau đó chạy lại lệnh để rebuild EPUB. Sc
 `examples/qa_review.txt` là checklist cho agent QA (không gửi cho model dịch):
 tên riêng nhất quán xuyên suốt, không còn tiếng Anh sót lại, không lỗi hệ thống...
 
+### QA deterministic 0 token (`--lint`)
+
+Sau khi dịch xong mỗi chương, script chạy lint cục bộ (không tốn token, kể cả
+khi tắt QA bằng `--no-qa-chapter`): còn ký tự Nhật/Trung/Hàn/Cyrillic sót,
+block/ảnh/`<br>`/scene marker lệch, block trùng/quote lệch, marker nội bộ rò rỉ,
+block chưa dịch, tỷ lệ độ dài bất thường (so với median cả quyển khi có ≥3
+chương), câu bị cụt, glossary `hard_locked` thiếu/`forbidden` bị dùng, anchor
+thiếu/partial/drifted, và cảnh báo mềm AI-ism tiếng Việt (`một cách + tính từ`,
+`một cảm giác + cảm xúc`, `Việc X là/rất/khiến`, `cảm thấy rất/vô cùng`, lặp
+`rằng`). Kết quả ghi `<doc>.lint.json`.
+
+Chạy riêng trên cache (không gọi API; exit 1 nếu có HIGH):
+
+```bash
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub" --lint
+```
+
 ### QA tự động từng chương (mặc định bật)
 
-Ngay sau khi dịch xong mỗi chapter, script gọi **chính model/provider đang
-chạy** để QA review **cả chapter** vừa dịch (so với bản gốc, theo cast/
-glossary/instructions nếu có) và ghi kết quả thành `<doc>.qa.json` cạnh file
-cache — không đợi dịch xong cả quyển mới review:
+Ngay sau khi dịch xong mỗi chapter, script chạy lint rồi gọi **chính
+model/provider đang chạy** để QA review **cả chapter** vừa dịch (so với bản gốc,
+theo cast/glossary/instructions nếu có) và ghi kết quả thành `<doc>.qa.json`
+cạnh file cache — không đợi dịch xong cả quyển mới review:
 
 ```bash
 .venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub"   # QA từng chapter tự chạy
-.venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub" --no-qa-chapter   # tắt
+.venv/bin/python translate_epub.py "My Book/My Book Volume 1.epub" --no-qa-chapter   # tắt QA (lint vẫn chạy)
 ```
 
 - Lỗi QA không làm fail chapter — chỉ in cảnh báo; chapter đã dịch vẫn được giữ.
+- Finding `HIGH` phải trích được `src` trong SOURCE và/hoặc `dst` trong DST (khớp
+  sau chuẩn hoá khoảng trắng/hoa thường; câu dài bỏ qua dấu câu). Finding không
+  kiểm chứng được bị bỏ qua, ghi `skipped N unverified HIGH`, không tốn lượt dịch lại.
 - Chapter chạy lại từ cache nhưng chưa có file `.qa.json` sẽ được QA bổ sung
   (resume an toàn, không tốn token dịch lại).
 - QA tốn thêm 1 lượt gọi model mỗi chapter (temperature thấp, giới hạn 8000
-  token output; chapter quá dài được cắt ở 50.000 ký tự mỗi bên).
+  token output; chapter quá dài được cắt ở 50.000 ký tự mỗi bên — dòng
+  `QA written (50K cap hit)` cho biết chapter đó chỉ được review nửa đầu.
+- QA mặc định chạy cùng model với bản dịch (self-review). Nếu cần bắt lỗi tốt
+  hơn, dùng `--qa-model` trỏ sang một model mạnh/khác thay vì chỉ model rẻ.
 
 ### Vòng sửa lỗi tự động (mặc định bật)
 
-QA bắt được lỗi `HIGH` thì script **dịch lại đúng chương đó 1 lượt**, với danh
-sách lỗi nhúng vào prompt (`LỖI QA CẦN SỬA`), và ghi đè cache bằng bản đã sửa —
-không đợi bạn sửa tay. Sau khi sửa thì không QA lại, nên không thể lặp vô hạn.
+Lỗi `HIGH` (lint hoặc QA có quote kiểm chứng được) thì script sửa **theo block
+bị bắt** trước: chỉ các block liên quan được gửi lại cùng findings (`LỖI QA CẦN
+SỬA`), candidate được kiểm tra placeholder/token/script/độ dài/dấu câu rồi mới
+ghi đè cache. Finding không map được vào block nào, finding toàn chương
+(`LENGTH`/`SCENE_MARKER`/`STRUCTURE`/`IMAGE_MISSING`), hoặc tập block bị bắt
+vượt giới hạn chunk sẽ fallback dịch lại cả chương đúng 1 lượt, cũng qua guard
+cấu trúc. Không QA lại sau khi sửa nên không thể lặp vô hạn.
 
 ```bash
 .venv/bin/python translate_epub.py "My Book/Volume 1.epub"                # mặc định: có sửa lỗi
 .venv/bin/python translate_epub.py "My Book/Volume 1.epub" --no-qa-fix     # chỉ báo cáo, không tự sửa
+.venv/bin/python translate_epub.py "My Book/Volume 1.epub" --polish        # thêm 1 lượt polish văn phong có guard
 ```
 
-- Chỉ lỗi `HIGH` mới kích hoạt (lỗi `LOW` chỉ ghi lại); report hỏng/rỗng thì bỏ qua.
+- Chỉ lỗi `HIGH` có trích dẫn kiểm chứng được mới kích hoạt (lỗi `LOW` chỉ ghi
+  lại; report hỏng/rỗng hoặc finding bịa quote thì bỏ qua, không dịch lại).
+- Candidate sửa bị reject nếu mất placeholder/ảnh, lệch token, lọt ký tự nguồn,
+  đổi cấu trúc/scene, mất dấu kết câu hoặc độ dài bất thường; bản cũ được giữ,
+  note ghi `fix rejected`, `<doc>.qa_state.json` đánh dấu `open_high > 0` để
+  `--update-memory` không học từ chương đó.
+- `--polish` là lượt tùy chọn (mặc định tắt): sửa văn phong tiếng Việt theo
+  block, chỉ nhận nếu giữ số block, token/placeholder, ảnh, quote hội thoại,
+  scene marker, độ dài 0.6–1.6 và không làm tăng lint HIGH; bản gốc giữ ở
+  `<doc>.pre-polish.html`.
 - Lỗi khi sửa KHÔNG làm fail chapter — bản dịch trước vẫn được giữ.
 - Chi phí: +1 lượt dịch cho **mỗi chương có lỗi HIGH**, không phải cả quyển.
 - `<doc>.qa.json` giữ nguyên findings của lượt QA đầu (bản ghi đã sửa gì).
+- Bản trước khi sửa được giữ ở `<doc>.pre-fix.html` — bản sửa không được QA lại, nên
+  nếu nó tệ hơn thì copy file này đè lên `<doc>.html` rồi chạy lại (rebuild 0 token).
 
 Ngoài ra `qa_terms.txt` (cạnh cache) gom các finding thuộc loại
 `UNTRANSLATED`/`GLOSSARY`/`LEAK`/`PRONOUN` để bạn duyệt tay và đưa term vào
@@ -320,8 +478,8 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 
 | Cờ | Mặc định | Ý nghĩa |
 |----|----------|---------|
-| `--provider` | `openrouter` | Backend: `openrouter` (mặc định) hoặc `deepseek` (official API) |
-| `--model` | theo provider | Model: OR `deepseek/deepseek-v4.1-flash`, DeepSeek `deepseek-flash` (= V4.1-Flash) — xem `--list-models` |
+| `--provider` | `openrouter` | Backend: `openrouter` (mặc định), `deepseek` (official API), `opencode` (Console pay-as-you-go), `opencode-go` (Console Go subscription) |
+| `--model` | theo provider | Model: OR `deepseek/deepseek-v4.1-flash`, DeepSeek `deepseek-flash` (= V4.1-Flash), OpenCode `deepseek-v4.1-flash` — xem `--list-models` hoặc `curl https://opencode.ai/inference/go/v1/models` |
 | `--list-models` | - | In danh sách model OpenRouter kèm giá + có biến thể `:batch` hay không (không cần API key) |
 | `--list-sort` | `new` | `--list-models` sắp theo model mới nhất (mặc định) hoặc `cheap` = output rẻ nhất trước |
 | `--src` | từ metadata | Ngôn ngữ nguồn (`en`, `ja`, ...) |
@@ -331,24 +489,31 @@ Dịch nhanh một đoạn văn bản, dùng để kiểm tra provider / model:
 | `--no-cache` | - | Tắt cache |
 | `--parallel` | 1 | Số chương dịch đồng thời tối đa |
 | `--chunk-size` | 16000 | Ký tự tối đa mỗi chunk (cap cứng; giới hạn thực tế là `--chunk-words`) |
-| `--chunk-words` | 2500 | Từ nguồn tối đa mỗi chunk (mặc định 2500 = khoảng 1500–2500 từ; ký tự CJK tính là 1 từ; `0` để tắt) |
+| `--chunk-words` | 2500 / 2000 | Từ nguồn tối đa mỗi chunk (mặc định 2500; `--provider deepseek` dùng 2000 vì output cap 8192 token; ký tự CJK tính là 1 từ; `0` để tắt) |
 | `--max-tokens` | 12000 | Giới hạn token phản hồi |
 | `--temperature` | 0.38 | Mức sáng tạo |
 | `--timeout` | 600 | Thời gian chờ mỗi request (giây) |
 | `--retries` | 3 | Số lần thử lại API mỗi chunk |
-| `--glossary` | tự nạp | File glossary `term<TAB>translation` (mặc định: `<tên-file>.glossary.txt` hoặc `glossary.txt` cạnh EPUB) |
+| `--glossary` | tự nạp | File glossary `term[|alias]<TAB>translation[<TAB>hard_locked|preferred|forbidden|context_dependent]` (mặc định: `<tên-file>.glossary.txt` hoặc `glossary.txt` cạnh EPUB) |
 | `--cast` | tự nạp | File cast / timeline xưng hô (mặc định: `<tên-file>.cast.txt` hoặc `cast.txt` cạnh EPUB) |
 | `--instructions` | tự nạp | File luật dịch chung cho cả bộ (mặc định: `<tên-file>.instructions.txt` hoặc `instructions.txt` cạnh EPUB) |
-| `--no-sidecar` | - | Không tự nạp cast/glossary/instructions cạnh EPUB |
+| `--anchors` | tự nạp | File verbatim anchors `nguồn<TAB>bản dịch[<TAB>strict|preferred]` (mặc định: `<tên-file>.anchors.txt` hoặc `anchors.txt` cạnh EPUB) |
+| `--no-sidecar` | - | Không tự nạp cast/glossary/instructions/anchors cạnh EPUB |
+| `--memory PATH` | tắt | Bật bộ nhớ chương (file JSON hoặc thư mục cache có `memory.json`): chỉ inject summary/note chương trước vào `ctx` |
+| `--update-memory [OUT]` | tắt | Trích/xuất memory JSON từ cache đã dịch (bỏ qua chương còn QA/lint HIGH); mặc định `<cache>/memory.json` |
 | `--openrouter-delay` | 1.0 | Giãn cách giữa các request OpenRouter (giây) |
 | `--deepseek-delay` | 0.0 | Giãn cách giữa các request DeepSeek (giây) |
+| `--opencode-delay` | 0.0 | Giãn cách giữa các request OpenCode Console (giây) |
 | `--or-provider` | `StreamLake` | Khoá cứng endpoint provider trên OpenRouter (chỉ gọi host này, không fallback host khác) |
 | `--no-or-lock` | - | Tắt khoá endpoint: để OpenRouter tự route giữa các host (và khôi phục fallback cloud) |
 | `--no-qa-chapter` | - | Tắt QA tự động từng chương (mặc định bật) |
-| `--no-qa-fix` | - | Không dịch lại chương có lỗi QA mức HIGH (mặc định bật sửa 1 lượt) |
+| `--no-qa-fix` | - | Không sửa chương có lỗi QA/lint mức HIGH (mặc định bật sửa 1 lượt) |
 | `--qa-model` | = `--model` | Model riêng cho QA (dùng model rẻ để cắt phần chi phí QA) |
+| `--lint` | tắt | Lint deterministic 0 token trên cache (ghi `.lint.json`, exit 1 nếu có HIGH); không gọi API |
+| `--audit-glossary` | tắt | Kiểm tra glossary với nguồn/cache (unused/conflict/missing/forbidden); không gọi API |
+| `--polish` | tắt | Lượt polish văn phong có guard sau mỗi chương (mặc định tắt) |
 | `--hint-once-per-chunk` | - | Chỉ chèn chỉ dẫn xưng hô 1 lần/chunk thay vì trước mỗi đoạn hội thoại (rẻ hơn) |
-| `--batch` | tắt | Dịch qua Batch API bất đồng bộ của OpenRouter (rẻ hơn ~50–70%, cửa sổ 24h) |
+| `--batch` | tắt | Dịch qua Batch API bất đồng bộ của OpenRouter (rẻ hơn ~50–70%, cửa sổ 24h); chỉ dùng với `--provider openrouter` |
 | `--batch-poll` | 60 | Giây giữa các lần kiểm tra trạng thái batch |
 | `--batch-timeout` | 86400 | Bỏ chờ batch sau bao nhiêu giây (mặc định = cửa sổ 24h) |
 | `--no-localize-meta` | - | Giữ nhãn toc.ncx + tiêu đề gốc (không dịch metadata) |
@@ -374,21 +539,29 @@ kiểm: tải `epubcheck` (cần Java) rồi `java -jar epubcheck.jar <file>.epu
 ## Cách hoạt động
 
 1. Giải nén EPUB, đọc `content.opf` (spine) để xác định thứ tự chương.
-2. Parse XHTML, tách block (`p`, `h1`, `li`, `blockquote`, `td`, `div`) — block
-   chỉ là hộp bao block khác (`<blockquote><p>`, `<li><p>`) KHÔNG được gửi riêng,
-   chỉ block bên trong được gửi, nên mỗi đoạn text đi đúng 1 lần. Gom block
-   thành chunk ≤ `--chunk-words` từ nguồn (mặc định 2500) và ≤ `--chunk-size`.
-3. Gửi JSON gọn `{"b": ["text1", ...]}` → `{"t": ["bản dịch 1", ...]}` — mảng
-   song song nên model không merge/drop block. Nếu lỗi → fallback dịch từng block
-   bằng prompt thường.
+2. Parse XHTML, tách block (`p`, `h1`–`h6`, `li`, `blockquote`, `td`, `th`,
+   `caption`, `dt`, `dd`, `figcaption`, `summary`, `pre`, `div` lá) — block chỉ
+   là hộp bao block khác (`<blockquote><p>`, `<li><p>`) KHÔNG được gửi riêng,
+   chỉ block bên trong được gửi, nên mỗi đoạn text đi đúng 1 lần. Text nằm
+   trực tiếp trong `body`/`div` hỗn hợp được bọc thành `<p>` trước khi gửi. Gom
+   block thành chunk ≤ `--chunk-words` từ nguồn (mặc định 2500) và ≤ `--chunk-size`;
+   chunk cũng cắt tại `<hr>`/dòng `* * *` để cảnh/POV mới không dùng chung request.
+3. Gửi JSON gọn `{"b": ["text1", ...], "ctx": "..."}` → `{"t": ["bản dịch 1", ...]}`
+   — mảng song song nên model không merge/drop block; `ctx` là translator notes
+   động (memory, glossary lọc theo chunk, anchor, quy tắc cast/POV chương, đuôi
+   bản dịch trước + nguồn sắp tới) nên **system prompt ổn định** cho prefix cache
+   (glossary + memory không còn nhét vào system prompt). Nếu lỗi JSON → fallback
+   dịch từng block bằng prompt thường.
    - `<img>`, `<br>`, `<svg>`... được gửi dưới dạng placeholder mờ `[[#N tag]]`;
      script gắn lại **nguyên node gốc** sau khi dịch, nên model không thể xoá hay
      sửa đường dẫn ảnh. `alt`/`title` của ảnh do một lượt riêng lo.
    - Chunk chứa hội thoại nhận chỉ dẫn xưng hô (cast) trước MỖI đoạn hội thoại
      (`--hint-once-per-chunk` nếu muốn 1 lần/chunk cho rẻ).
    - Chunk thứ 2 trở đi nhận thêm `[NGỮ CẢNH TRƯỚC: ...]` — đuôi 200 ký tự nguồn
-     của chunk trước, để đại từ/xưng hô không đứt ở mối nối. Mọi marker này bị
-     loại bỏ khỏi bản dịch.
+     của chunk trước; `ctx` còn có đuôi bản dịch trước (sync) và nguồn sắp tới để
+     đại từ/xưng hô không đứt ở mối nối. Mọi marker này bị loại bỏ khỏi bản dịch.
+     Prefix marker giả nằm trong chính text truyện được che bằng placeholder và
+     khôi phục nguyên văn sau dịch.
 4. Inline `<i>/<b>/<a>/<ruby>/<span>`... được bảo vệ bằng sentinel
    `[[tag attr=".."]]...[[/tag]]` (giữ nesting, whitelist attribute: `a` →
    href/id/title, `span` → class), sau đó khôi phục về HTML.
@@ -397,12 +570,14 @@ kiểm: tải `epubcheck` (cần Java) rồi `java -jar epubcheck.jar <file>.epu
 
 Với `--batch`, bước 3 gom chunk của **cả quyển** thành một batch bất đồng bộ
 (submit → poll → lấy kết quả theo `custom_id`), rồi mới chạy bước 4–5 và QA.
+Khi dùng `--memory`, chỉ memory đã có từ trước được nạp vào prompt; cập nhật memory
+là bước riêng `--update-memory` sau khi dịch xong.
 
 ## Tiết kiệm tiền
 
 Chi phí dịch bị **token output** chi phối (giá output đắt hơn input ~5–70 lần), nên thứ tự ưu tiên là: chọn model/khung giờ rẻ, rồi mới tới giảm số request.
 
-Script in ra **chi phí thật** của mỗi lần chạy ở dòng cuối (`Usage: ... , $0.0123` — OpenRouter báo tiền thật; DeepSeek chỉ báo token để bạn tự nhân giá).
+Script in ra **chi phí thật** của mỗi lần chạy ở dòng cuối (`Usage: ... , $0.0123` — OpenRouter báo tiền thật; DeepSeek chỉ báo token để bạn tự nhân giá; OpenCode Go báo `list $...` và `Go allowance $...` vì tiền mặt theo request là $0, tiêu hao tính vào quota gói).
 
 | Cách | Tiết kiệm | Ghi chú |
 |---|---|---|
@@ -439,6 +614,11 @@ Không có bảng xếp hạng "dịch hay nhất" đáng tin cho EN/JA→VI, n�
   --cache-dir /tmp/cB --out /tmp/b.epub
 # So: số lỗi HIGH trong /tmp/cA/*.qa.json vs /tmp/cB/*.qa.json, và dòng "Usage:" cuối mỗi lần chạy
 ```
+
+Mỗi run ghi `manifest.json` cạnh cache (hoặc cạnh output khi `--no-cache`) với model,
+cấu hình, hash input và usage để so sánh A/B có bằng chứng; khi thử memory, giữ
+riêng một chương confirmation không dùng để tinh chỉnh và kiểm tra không lọt chương
+tương lai (test canary trong bộ test).
 
 Thang gợi ý: **chất lượng cao nhất** = `anthropic/claude-sonnet-5.5` hoặc `openai/gpt-6.1-sol`
 ($2/$10 — đắt ~8×); **p/p tốt nhất** = `anthropic/claude-haiku-5.5` / `openai/gpt-6-luna`

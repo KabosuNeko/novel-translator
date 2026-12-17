@@ -71,7 +71,7 @@ jobs:
           def fake(model, system, user, temperature, max_tokens, timeout, json_mode=False,
                    provider="openrouter", openrouter_delay=0.0, deepseek_delay=0.0):
               if user.startswith("SOURCE:"):
-                  return "[]"                      # QA reports no findings
+                  return '{"errors": []}'          # QA reports no findings
               items = json.loads(user)["b"]
               return json.dumps({"t": ["[VI] " + s for s in items]})
 
