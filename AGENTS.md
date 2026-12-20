@@ -27,49 +27,23 @@ error handling chống mất dữ liệu, security, hay bất cứ thứ gì đ�
 - Logic không tầm thường để lại MỘT check chạy được (`--self-test` hoặc `tests/`).
 - Comment nêu "vì sao", không nêu "làm gì".
 
-## Provider
+## Đọc trước khi sửa
 
-|provider|API|Key trong `.env`|
-|---|---|---|
-|`openrouter` (mặc định)|OpenAI-compat|`OPENROUTER_API_KEY_n`|
-|`deepseek`|api.deepseek.com|`DEEPSEEK_API_KEY_n`|
-|`opencode`|`opencode.ai/inference/openai/v1/chat/completions` (pay-as-you-go)|`OPENCODE_API_KEY_n` (`oc_sk_...`)|
-|`opencode-go`|`opencode.ai/inference/go/openai/v1/chat/completions` (gói Go)|`OPENCODE_API_KEY_n`|
+Chỉ mở file khi việc đang làm chạm tới phần đó.
 
-- KHÔNG failover giữa backend (không còn backend local; Ollama đã bị bỏ).
-- Model default: OR `deepseek/deepseek-v4.1-flash` (build V4.1 mới nhất, nhận đủ
-  sampling param script gửi, có `:batch`), DeepSeek official `deepseek-flash`
-  (= cùng V4.1-Flash; tên cũ `deepseek-v4-flash`/`deepseek-chat` là alias cho
-  build đã retire — đừng dùng), OpenCode `deepseek-v4.1-flash` (model ID không
-  có tiền tố `opencode-go/`; danh sách công khai ở
-  `https://opencode.ai/inference/go/v1/models`).
-- OpenCode Console: key tạo ở Console (Account > Personal API keys, permission
-  Models only là đủ). Model `*-free` **chỉ chạy trong OpenCode**, script gọi sẽ
-  bị 403 — dùng model trả phí/Go. Payload OpenCode là OpenAI-compat tối giản
-  (`_opencode_payload`, không gửi `provider`/`reasoning`/SAMPLE_PARAMS của OR;
-  chỉ gửi thêm `reasoning_effort: none` cho dòng `deepseek-v4.1-flash` đã test,
-  model khác bỏ field để tránh 400 vì bộ effort khác nhau); header có
-  `x-opencode-session` ổn định cho routing/prompt cache. Go không có batch API
-  cho script (`--batch` chỉ OR).
-  `--opencode-delay` (mặc định 0) pace request. Usage Go: `cost` = 0, còn
-  `list_cost`/`allowance` được cộng vào `USAGE` và ghi vào manifest.
-- Đổi default model thì đo trước: `--list-models` (giá live, không cần key) +
-  A/B một chương bằng `.qa.json` của chính script, đừng đổi theo cảm giác.
-- Model bật thinking mặc định trả content rỗng → payload PHẢI tắt:
-  `"reasoning": {"enabled": false}` (OpenRouter) / `"thinking": {"type":
-  "disabled"}` (DeepSeek) / `"reasoning_effort": "none"` (OpenCode; đã test live
-  với `opencode-go/deepseek-v4.1-flash`: output token giảm ~8x, 76s → 32s trên
-  benchmark 2 chương). Đã có sẵn trong `_*_payload`.
-- OR khoá cứng endpoint (`StreamLake`, `allow_fallbacks: false`) để provider swap
-  giữa chừng không đổi context/quality: `--or-provider`, `--no-or-lock`.
-- Nhiều key: `_collect_env_keys` (`_1`, `_2`, ...), 429 → xoay key. Mọi state
-  chung (idx key) bọc `_KEY_LOCK` — `--parallel` > 1 có nhiều thread cùng gọi.
-- Thêm provider mới: (1) URL + model default, (2) collect + rotate key, (3)
-  `_translate_<name>()`, (4) nhánh trong `translate()`, (5) delay xuyên
-  `translate_chunk`/`translate_document`/`translate_text`, (6) `--<name>-delay` +
-  `choices` + model default trong `main()`.
-- Đổi model: lấy từ `GET https://openrouter.ai/api/v1/models`, ưu tiên ctx ≥ 120K
-  và chất lượng dịch tốt.
+|Sắp sửa|Đọc trước|
+|---|---|
+|Provider, model default, payload, key, `--batch`, accounting|[docs/providers.md](docs/providers.md)|
+|Cache, resume, QA, lint, vòng sửa lỗi, polish, TOC/metadata, `--strip-publisher`|[docs/cache-qa.md](docs/cache-qa.md)|
+|`--memory`, `--update-memory`|[docs/memory.md](docs/memory.md)|
+|`READING_CSS`, layout dọc, `--apply-css`|[docs/reading-css.md](docs/reading-css.md)|
+
+Luôn đúng, kể cả khi không mở file nào ở trên:
+
+- KHÔNG failover giữa backend.
+- KHÔNG xoá cache khi QA; mọi ghi file đi qua `_atomic_write_text()`/`_write_json()`/`write_epub`.
+- Đổi `system_prompt`/QA/memory/ctx format → tăng `PROMPT_VERSION`.
+- Đường sync và `--batch` dùng chung hàm, đừng fork logic.
 
 ## Đừng phá (toàn vẹn text)
 
@@ -139,150 +113,6 @@ error handling chống mất dữ liệu, security, hay bất cứ thứ gì đ�
   an toàn cho mọi model. DeepSeek official cap output 8192 nên mặc định của nó
   là 2000 từ; đừng nâng lại 2500 mà không đo truncation.
 
-## Cache / resume / QA
-
-- Cache `<input_stem>_<dst>_cache/<doc>.html`, mỗi chương 1 file: vừa resume vừa
-  chỗ QA sửa tay rồi rebuild (rebuild ~0 phút, 0 token). KHÔNG xoá cache khi QA.
-- Chạy lại chỉ dịch chương thiếu. `--no-cache` để dịch lại từ đầu.
-  `<cache>/model.txt` ghi model; `<cache>/meta.json` lưu fingerprint cấu hình
-  (model/provider/src/dst/glossary/cast/instructions/memory/anchors/chunk/
-  temperature/polish/`PROMPT_VERSION`) — đổi cấu hình thì cảnh báo `cache config
-  differs...`, không tự xoá cache; cache cũ không có meta cũng cảnh báo. Cache
-  rỗng/hỏng bị bỏ qua. Đổi `system_prompt`/QA/memory/ctx format → tăng
-  `PROMPT_VERSION`.
-- Mọi ghi cache/QA/lint/state/pre-fix/pre-polish/meta/memory/manifest/qa_terms/
-  glossary/EPUB output dùng `_atomic_write_text()`/`_write_json()`/`write_epub`
-  (temp → fsync → `os.replace` có retry Windows → fsync thư mục); QA terms có
-  `_QA_TERMS_LOCK` vì `--parallel` gọi từ nhiều thread. `write_epub` validate
-  cấu trúc nhẹ (`epub_structure_problems`) trước khi replace. `manifest.json`
-  ghi provenance mỗi run (không bao giờ chứa key/endpoint).
-- QA tự động mỗi chương (mặc định bật, `--no-qa-chapter`): chính model/provider
-  đang chạy, temperature 0.1, output ≤ 8000 token, chapter cap 50K ký tự mỗi bên,
-  ghi `<doc>.qa.json` (đọc cả `.qa.md` cũ nếu có). Best-effort: QA fail KHÔNG fail
-  chapter. Chapter từ cache chưa có `.qa.json` được QA bổ sung khi chạy lại —
-  **cả đường `--batch`** (không chỉ sync); chapter bị cắt 50K thì note in
-  `(50K cap hit)`.
-- Lint deterministic 0 token (`lint_chapter`, ghi `<doc>.lint.json`) chạy sau mỗi
-  chương khi có cache — kể cả `--no-qa-chapter` hoặc đã có `.qa.json` (không phụ
-  thuộc cổng QA): script sót, block/ảnh/`<br>`/scene lệch, trùng/quote lệch,
-  marker leak (trỏ đúng block chứa leak), block chưa dịch, length ratio (peer
-  median nếu ≥3 chương), truncation, glossary policy, anchor, AI-ism tiếng Việt
-  (LOW; chỉ các mẫu thật sự máy móc, không bắt ngữ pháp chuẩn như `không thể ...
-  được`/`sự ... của`/`Điều ... là`). `--lint` chạy riêng trên cache (exit 1 nếu
-  có HIGH). Không auto-replace văn bản theo AI-ism.
-- Fallback per-block/per-chunk (`translate_chunk`): JSON fail hết retry mới dịch
-  từng block, nối `ctx` vào fallback system; lỗi provider (`RuntimeError`/HTTP
-  4xx) hoặc câu trả lời rỗng phải raise để chapter fail, KHÔNG cache source làm
-  bản dịch. Batch retry sync phải truyền `context=chunk_ctx` và strip copied ctx.
-- Vòng QA khép kín: lỗi `HIGH` (lint HIGH + QA `HIGH` **có trích dẫn kiểm chứng
-  được** qua `_evidence_matches()`; finding không quote được bị bỏ qua, note
-  `skipped N unverified HIGH`) mới kích hoạt sửa ĐÚNG 1 lượt. Ưu tiên sửa theo
-  block (`_fix_chapter_blocks`, chỉ gửi block bị bắt, validate placeholder/token/
-  script/độ dài/dấu câu/cấu trúc rồi mới ghi cache); finding không map được,
-  finding toàn chương (`_WHOLE_CHAPTER_FINDING_TYPES`: LENGTH/SCENE_MARKER/
-  STRUCTURE/IMAGE_MISSING), hoặc tập block bị bắt vượt `chunk_size`/`chunk_words`
-  mới fallback dịch lại cả chương (`QA_FIX_HEADER`, `cache_write=False` rồi
-  validate). Candidate bị reject → giữ bản cũ, note `fix rejected`, state còn
-  `open_high`. Không QA lại sau khi sửa; bản trước giữ ở `<doc>.pre-fix.html`.
-  `--no-qa-fix` để tắt. `qa_high_errors()` trả [] khi report hỏng; gọi không
-  truyền text giữ hành vi cũ. Report là `{"errors": [...]}`; mảng trần cũ vẫn
-  đọc (`_qa_items`).
-- `<doc>.qa_state.json` tách `qa_open_high` + `lint_high` → `open_high` sau mỗi
-  lượt QA; `--lint` (`lint_book`) cập nhật lại `lint_high` kể cả khi về 0
-  (`_update_lint_state`) nên sửa tay + lint sạch sẽ mở lại gate memory. Là gate
-  để `--update-memory` bỏ qua chương chưa đạt.
-- `--polish` (opt-in): polish từng block theo `POLISH_HEADER`, chỉ ghi cache nếu
-  giữ số block/token/placeholder/ảnh/quote/scene, độ dài 0.6–1.6, không tăng
-  lint HIGH; bản gốc ở `<doc>.pre-polish.html`.
-- `write_qa_terms()` ghi `<cache>/qa_terms.txt` (type\tsrc\tdst\tdetail, dedupe)
-  để người duyệt tay đưa vào glossary — report QA là theo CÂU, không phải term.
-- `examples/qa_review.txt` là checklist cho agent QA, KHÔNG gửi cho model dịch.
-- Cảnh báo cache toc: cache `toc.xhtml`/`nav.xhtml` PHẢI chứa cả `<a href>` lẫn
-  nhãn đã dịch. Cache cũ thiếu href → rebuild ra TOC không bấm được; khi đó khôi
-  phục href từ EPUB nguồn theo vị trí rồi rebuild.
-- Localize metadata (`--no-localize-meta` để tắt): nhãn `toc.ncx`/`nav.xhtml` lấy
-  từ trang TOC đã dịch (khớp số chương), `dc:title`/`docTitle` chỉ đổi "Volume N"/
-  "第N巻" → "Tập N" — tên series không bao giờ bị viết lại.
-- `--strip-publisher` (mặc định TẮT) xoá trang + ảnh NXB theo từ khóa basename;
-  phải gỡ cả manifest/spine/ncx, meta cover, guide reference, link trong nav
-  document (`<li>` dẫn tới file đã xoá = link chết, EPUBCheck RSC-012) và
-  `<img>/<source>/<a>` trỏ tới file đã xoá trong XHTML (kể cả bản `changed`).
-  Dò nav qua `_is_nav_doc()` (nhận cả nháy đơn lẫn nháy đôi).
-- `--build-glossary` sinh glossary nháp (2 call/chương mẫu, tối đa 3 chương đầu) —
-  kết quả cần duyệt tay, không dùng thẳng.
-
-## Bộ nhớ chương (opt-in)
-
-- Mặc định tắt; `--update-memory` trích summary/note từ cache đã dịch (1 call/chương,
-  không dịch lại), `--memory PATH` (file JSON hoặc thư mục cache chứa
-  `memory.json`) mới inject vào `ctx`. Không tự động cập nhật giữa run.
-- `parse_memory_response()`/`_valid_memory_note()`: note phải có `kind` hợp lệ,
-  `quote` chép nguyên văn từ SOURCE (khớp normalized), address phải đúng dạng
-  `speaker → listener`; tối đa 10 note/chương, cap độ dài; optional integer
-  `valid_from`/`valid_to` và `scope`; note máy sinh `origin: machine_generated`.
-- `memory_for_chapter(memory, chapter_no, dst_lang)`: CHỈ chương `< chapter_no`,
-  đúng đích ngôn ngữ; summary tối đa 5 chương gần nhất; note tối đa 18, note người
-  (`origin: human`) thắng note máy cùng `(kind, subject)`; address tối đa 2 giá trị
-  khác nhau cho cùng cặp; lọc valid_from/valid_to theo chapter_no; note máy gắn
-  lower confidence; nén theo `MEMORY_TEXT_CHARS`; không có future-chapter leakage
-  (có test canary).
-- `update_memory()` idempotent theo hash nguồn + bản dịch; giữ note `human`, bỏ qua
-  record `"edited": true`, giữ record cũ khi extract lỗi; **bỏ qua chương còn QA/
-  lint HIGH chưa xử lý** (`_chapter_qa_blocked`); ghi atomic từng chương.
-- `cache_config_payload` gồm `memory_sha256`/`anchors_sha256` (chỉ digest, không
-  nội dung/key). Manifest không ghi key/endpoint + có prompt_version/context; test
-  kiểm tra không lộ `sk-or`/`api_key`.
-
-## CSS layout đọc
-
-`apply_reading_css()` nối `READING_CSS` vào CUỐI mỗi stylesheet (rule cùng
-specificity đứng sau thắng cascade; rule theo class của publisher vẫn thắng
-selector element nên bố cục đặc biệt không vỡ). Idempotent qua
-`READING_CSS_MARKER`. `--no-relax-css` tắt; `--apply-css` áp cho EPUB đã dịch
-(mặc định ghi đè input, `--out` để giữ input). Đổi `READING_CSS` thì test lại qua
-`--self-test` + `--apply-css` trên 1 EPUB thật.
-
-`normalize_vertical_layout()` chạy độc lập với `--no-relax-css`: nguồn JA dọc
-(`writing-mode: vertical-rl` hoặc spine `rtl`) bị chuẩn hoá thành ngang/ltr
-(`!important` để thắng class publisher, idempotent qua `VERTICAL_CSS_MARKER`).
-EPUB ngang và ngôn ngữ đích RTL không bị đụng. Trần: EPUB dọc không có stylesheet
-nào → chỉ sửa được `page-progression-direction`.
-
-## Vận hành
-
-- Cloud free tier giới hạn RPM/TPM/RPD: `--<name>-delay` để pace + nhiều key
-  round-robin. Đừng chạy nhiều provider song song cùng một key.
-- Kiểm tra 1 dòng trước khi chạy cả quyển: `--text "Hello world"`.
-- DeepSeek official có context caching tự động (prefix, tính theo cache hit):
-  system prompt (rules + static cast + instructions) là prefix ỔN ĐỊNH giữa các
-  chunk VÀ giữa các chương nên phần đó rẻ; `ctx` (memory, glossary theo chunk,
-  anchors, cast/POV động, continuity) và cast hint nằm trong message user nên
-  KHÔNG được cache — đừng đưa chúng trở lại system prompt.
-- Fallback per-block (`translate_chunk` khi JSON fail hết retry) nối `ctx` vào
-  fallback system để không mất glossary/memory/anchors; `translate_img_attrs`
-  nhận `glossary_text` để scope glossary cho alt/title.
-- Chi phí mỗi quyển: QA tự động +1 call/chương (gần gấp đôi input), và mỗi chương
-  có lỗi HIGH +1 lượt dịch lại. Chạy lại loạt dài mà không cần QA thì
-  `--no-qa-chapter`; chỉ tắt sửa lỗi thì `--no-qa-fix`; QA rẻ thì `--qa-model`.
-- `--batch` (OpenRouter Batch API, rẻ ~50-70%): `_prepare_document()` dựng request,
-  `batch_submit()` gửi MỘT batch cho cả quyển, `batch_wait()` poll tới trạng thái
-  cuối rồi map `custom_id` (`"<plan>:<chunk>"`) về từng chương; chunk không có
-  kết quả dùng được thì dịch lại bằng API sync (không bao giờ để mất chương).
-  Body phải giữ thứ tự `endpoint, model, [provider], requests` — API stream-parse
-  và trả 400 nếu `requests` đứng trước. `provider.only` có thể 404 (host không
-  phục vụ `:batch`) → tự submit lại không pin. QA/vòng sửa lỗi vẫn chạy sync.
-  Model phải có biến thể `:batch` (`deepseek-v4-flash-0731` KHÔNG có;
-  `deepseek/deepseek-v4.1-flash` và `z-ai/glm-5.3-flash` thì có) —
-  `batch_model_hint()` in gợi ý khi thiếu.
-- Đường sync và đường batch phải dùng chung `_prepare_document()`,
-  `apply_translations()`, `finish_document()`, `qa_and_fix_chapter()` — sửa một
-  đường thì đường kia tự đúng, đừng fork logic.
-- **Output token là phần đắt nhất** (giá output gấp 5-70 lần input) → khi đổi
-  model phải so giá OUTPUT. DeepSeek official tính peak gấp đôi off-peak (peak =
-  01:00-04:00 + 06:00-10:00 UTC, T2-T6) → `is_deepseek_peak()` cảnh báo lúc chạy.
-  `USAGE` + `usage_summary()` đếm token/tiền thật của cả run (OpenRouter trả
-  `usage.cost`); đừng bỏ accounting này khi sửa backend.
-
 ## Gate (chạy trước khi xong)
 
 ```bash
@@ -303,3 +133,10 @@ mới là chỗ dễ vỡ, dry-run không chạm tới. `make_sample()` PHẢI g
 Test nằm ngoài script (`tests/test_translate_epub.py`) để cleanup không làm yếu
 test. Language pairs phải giữ generic: mọi thứ chỉ thuộc một series đi vào
 `examples/*.txt` hoặc cờ CLI, không vào code.
+
+Đổi model default, `system_prompt`, `ADDRESS_RULES` hoặc sampling param thì đo bằng
+model thật, trước và sau (tốn token, cần key, không chạy trong CI):
+
+```bash
+.venv/bin/python tests/eval_model.py --provider opencode-go --runs 3
+```

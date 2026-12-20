@@ -18,6 +18,7 @@ from unittest import mock
 
 from bs4 import BeautifulSoup
 
+import eval_model
 import translate_epub as te
 
 
@@ -1451,6 +1452,25 @@ class TestDeepSeekProvider(unittest.TestCase):
             self.assertEqual(called[0], ("deepseek-v4-flash", "sys", "usr", 0.38, 4000, True, 0.5))
         finally:
             te._translate_deepseek = old
+
+
+class TestEvalModelScore(unittest.TestCase):
+    def test_score_counts_each_broken_rule(self):
+        sources = ["[[i]]Mira[[/i]] ran.", "Mira[[#0 br]]slept."]
+        entries = te.parse_glossary("Mira\tMira\nran\tphi\tforbidden")
+        good = eval_model.score(sources, ["[[i]]Mira[[/i]] chạy.", "Mira[[#0 br]]ngủ."], entries, "en")
+        self.assertEqual(good, {"json": [1, 1], "tokens": [2, 2], "glossary": [3, 3], "script": [2, 2]})
+        bad = eval_model.score(sources, ["Mia phi.", "Mira[[#0 br]]眠."], entries, "en")
+        self.assertEqual(bad, {"json": [1, 1], "tokens": [1, 2], "glossary": [1, 3], "script": [1, 2]})
+
+    def test_lost_literal_brackets_count_as_lost_tokens(self):
+        source = te.protect_inline("A [[Skill]] window.", {})[0]
+        self.assertEqual(eval_model.score([source], [source], [], "en")["tokens"], [1, 1])
+        self.assertEqual(eval_model.score([source], ["A Skill window."], [], "en")["tokens"], [0, 1])
+
+    def test_unusable_answer_fails_every_check(self):
+        result = eval_model.score(["Mira ran."], None, te.parse_glossary("Mira\tMira"), "en")
+        self.assertEqual(result, {"json": [0, 1], "tokens": [0, 1], "glossary": [0, 1], "script": [0, 1]})
 
 
 if __name__ == "__main__":
