@@ -901,6 +901,19 @@ class TestStripPublisherNav(unittest.TestCase):
         self.assertNotIn("copyright.xhtml", changed["OEBPS/nav.xhtml"].decode())
 
 
+    def test_ncx_in_another_folder_and_nested_points_are_cleaned(self):
+        def point(src, inner=""):
+            return f'<navPoint><content src="../{src}"/>{inner}</navPoint>'
+        book = self._book()
+        book["entries"]["OEBPS/nav/toc.ncx"] = (
+            f'<ncx xmlns="{te.NCX_NS}"><navMap>' + point("copyright.xhtml")
+            + point("c1.xhtml", point("copyright.xhtml")) + "</navMap></ncx>").encode()
+        te.strip_publisher(book, {}, ("copyright",))
+        ncx = book["entries"]["OEBPS/nav/toc.ncx"].decode()
+        self.assertNotIn("copyright.xhtml", ncx)
+        self.assertIn("c1.xhtml", ncx)
+
+
 class TestBlockTagCoverage(unittest.TestCase):
     def test_table_and_details_text_is_translated(self):
         """th/caption/summary carry real text (LN stat screens); if they are not

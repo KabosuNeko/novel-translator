@@ -949,14 +949,12 @@ def strip_publisher(book: dict, changed: dict, keywords: tuple = DEFAULT_STRIP_K
             continue
         try:
             nroot = ET.fromstring(book["entries"][name])
-            nav_map = nroot.find(f"{{{NCX_NS}}}navMap")
-            if nav_map is None:
-                continue
-            base_dir = os.path.dirname(opf_name)
-            for point in list(nav_map.findall(f"{{{NCX_NS}}}navPoint")):
-                content = point.find(f"{{{NCX_NS}}}content")
-                if content is not None and resolve_href(base_dir, content.get("src") or "") in target_set:
-                    nav_map.remove(point)
+            base_dir = os.path.dirname(name)
+            for parent in list(nroot.iter()):
+                for point in parent.findall(f"{{{NCX_NS}}}navPoint"):
+                    content = point.find(f"{{{NCX_NS}}}content")
+                    if content is not None and resolve_href(base_dir, content.get("src") or "") in target_set:
+                        parent.remove(point)
             book["entries"][name] = ET.tostring(nroot, encoding="utf-8", xml_declaration=True)
         except Exception:
             pass
