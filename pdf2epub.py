@@ -484,7 +484,7 @@ def convert_batch(directory: str, out_path: str, sort_date: bool, cover: bool) -
     print(f"Đã tạo: {out_path} ({len(chapters)} chương)")
 
 
-def convert_each(directory: str, series: str, cover: bool) -> None:
+def convert_each(directory: str, series: str, sort_date: bool, cover: bool) -> None:
     """Mỗi PDF thành 1 EPUB riêng, tên "{series} {label} - {tên chương}.epub".
 
     Số chương và tên chương lấy từ metadata PDF gốc (có dấu tiếng Việt
@@ -495,6 +495,8 @@ def convert_each(directory: str, series: str, cover: bool) -> None:
     pdfs = list_pdfs(directory)
     if not pdfs:
         sys.exit(f"LỖI: Không tìm thấy file PDF nào trong '{directory}'.")
+    if sort_date:
+        pdfs.sort(key=os.path.getmtime)
 
     stems_nfc = [
         unicodedata.normalize("NFC", os.path.splitext(os.path.basename(p))[0]) for p in pdfs
@@ -557,7 +559,7 @@ def main() -> None:
 
     if os.path.isdir(args.input):
         if args.each:
-            convert_each(args.input, args.series, not args.no_cover)
+            convert_each(args.input, args.series, args.sort_date, not args.no_cover)
         else:
             if not args.out:
                 sys.exit("LỖI: Khi chuyển cả thư mục, cần chỉ định -o <file.epub>.")

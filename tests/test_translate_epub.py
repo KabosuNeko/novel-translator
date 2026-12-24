@@ -1756,6 +1756,20 @@ class TestPdf2EpubSplit(unittest.TestCase):
         chapters = self.p2e.split_by_toc([[1, "A", 4], [1, "B", 2]], ["1", "2", "3", "4"])
         self.assertEqual(chapters, [("Mở đầu", ["1"]), ("B", ["2", "3"]), ("A", ["4"])])
 
+    def test_each_honors_sort_date(self):
+        done = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, mtime in (("02.pdf", 200), ("10.pdf", 100)):
+                path = os.path.join(tmp, name)
+                open(path, "w").close()
+                os.utime(path, (mtime, mtime))
+            with mock.patch.object(self.p2e, "pdf_metadata", return_value={"title": "T", "author": ""}), \
+                    mock.patch.object(self.p2e, "convert_single",
+                                      side_effect=lambda p, *a, **k: done.append(os.path.basename(p))), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.p2e.convert_each(tmp, "S", True, False)
+        self.assertEqual(done, ["10.pdf", "02.pdf"])
+
     def test_no_bookmarks(self):
         self.assertEqual(self.p2e.split_by_toc([], ["a"]), [])
 
