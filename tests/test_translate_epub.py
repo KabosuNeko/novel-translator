@@ -909,6 +909,7 @@ class TestFixCandidateGuard(unittest.TestCase):
         src = "<p>[[Skill]] up</p>"
         self.assertEqual(te._fix_candidate_valid(src, "<p>[[Skill]] tăng</p>"), (True, ""))
         self.assertFalse(te._fix_candidate_valid("<p>Skill up</p>", "<p>[[i]]Skill</p>")[0])
+        self.assertFalse(te._fix_candidate_valid(src, "<p>[[Skill]] tăng [[b]]</p>")[0])
 
 
 class TestQaTerms(unittest.TestCase):

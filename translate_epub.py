@@ -3953,7 +3953,7 @@ def _fix_candidate_valid(src_html: str, candidate: str):
     src_text = BeautifulSoup(src_html, "html.parser").get_text("\n")
     text = BeautifulSoup(candidate, "html.parser").get_text("\n")
     for needle in ("[[", "]]", "\ue000", "\ue001", "\ue002", "\ue003"):
-        if needle in text and needle not in src_text:
+        if text.count(needle) > src_text.count(needle):
             return False, "internal syntax leak"
     return True, ""
 
