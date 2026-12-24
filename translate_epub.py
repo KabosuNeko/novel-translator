@@ -1649,7 +1649,7 @@ def _chat_with_retry(label, url, keys, get_key, rotate_key, make_payload, make_h
                 if hook_msg:
                     raise RuntimeError(hook_msg) from e
                 raise RuntimeError(f"{label} HTTP {e.code}: {err_msg or body[:300]}") from e
-            except urllib.error.URLError as e:
+            except OSError as e:  # URLError, plus read timeouts/resets urlopen leaves raw
                 raise ServerError(str(e)) from e
         time.sleep(outer_wait)
     raise last_err if last_err is not None else BackendRequest(f"{label}: all keys failed")
@@ -4442,8 +4442,10 @@ def _batch_call(method: str, url: str, payload: dict | None = None, timeout: int
             if e.code == 429:
                 time.sleep(5 * (attempt + 1))
                 continue
+            if e.code >= 500 and method == "GET":
+                raise ServerError(str(last_err)) from e
             raise last_err from e
-        except urllib.error.URLError as e:
+        except OSError as e:
             raise ServerError(str(e)) from e
     raise last_err if last_err is not None else BackendRequest("OpenRouter batch: all attempts failed")
 
@@ -4473,7 +4475,12 @@ def batch_wait(batch_id: str, poll: int = 60, timeout: int = 86400) -> dict:
     """Poll a batch until it reaches a terminal status."""
     deadline = time.time() + timeout
     while True:
-        obj = _batch_call("GET", OPENROUTER_BATCH_URL + "/" + batch_id, None, 120)
+        try:
+            obj = _batch_call("GET", OPENROUTER_BATCH_URL + "/" + batch_id, None, 120)
+        except ServerError as e:
+            # The batch is already submitted and billed: keep polling until the deadline.
+            print(f"  [warn] batch {batch_id}: poll failed ({e}); retrying", file=sys.stderr)
+            obj = {"status": "unreachable"}
         counts = obj.get("request_counts") or {}
         print(f"  batch {batch_id}: {obj.get('status')} "
               f"({counts.get('completed', 0)}/{counts.get('total', 0)} done, "

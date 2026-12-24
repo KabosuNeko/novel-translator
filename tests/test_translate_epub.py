@@ -1012,6 +1012,17 @@ class TestBatchApi(unittest.TestCase):
         self.assertEqual(len(urls), 2)
         self.assertTrue(urls[0].endswith("/api/v1/batches/batch_9"))
 
+    def test_wait_survives_a_temporary_poll_failure(self):
+        """The batch is already paid for: a dropped connection or a 5xx while
+        polling must not abandon it."""
+        seq = [TimeoutError("read timed out"),
+               te.urllib.error.HTTPError("u", 502, "bad", {}, io.BytesIO(b"{}")),
+               io.BytesIO(b'{"status": "completed"}')]
+        with mock.patch.object(te.urllib.request, "urlopen", side_effect=seq), \
+                mock.patch.object(te, "_openrouter_key", return_value="k"), \
+                mock.patch.object(te.time, "sleep"):
+            self.assertEqual(te.batch_wait("b", poll=1, timeout=60)["status"], "completed")
+
     def test_wait_gives_up_after_timeout(self):
         old_call, old_sleep = te._batch_call, te.time.sleep
         te._batch_call, te.time.sleep = lambda *a, **k: {"status": "in_progress"}, lambda _s: None
@@ -3026,6 +3037,11 @@ class TestRetryHelper(unittest.TestCase):
             raise te.urllib.error.URLError("no route")
         with self.assertRaises(te.ServerError):
             self._call(no_net)
+
+        def slow(req, timeout=0):
+            raise TimeoutError("read timed out")    # urlopen does not wrap this one
+        with self.assertRaises(te.ServerError):
+            self._call(slow)
 
 
 class TestEnvKeys(unittest.TestCase):
