@@ -681,7 +681,7 @@ def _doc_args(**over):
 def _echo_translate(sent):
     """Stub backend: echoes every item with a [VI] prefix and records them."""
     def fake(model, system, user, temperature, max_tokens, timeout, json_mode=False,
-             provider="openrouter", openrouter_delay=0.0, deepseek_delay=0.0):
+             provider="openrouter", openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
         items = json.loads(user)["b"]
         sent.extend(items)
         return json.dumps({"t": ["[VI] " + s for s in items]})
@@ -1966,7 +1966,7 @@ class TestMemory(unittest.TestCase):
 
             def fake(model, system, user, temperature, max_tokens, timeout,
                      json_mode=False, provider="openrouter",
-                     openrouter_delay=0.0, deepseek_delay=0.0):
+                     openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
                 calls.append(system)
                 src = user.split("SOURCE:\n", 1)[1].split("\n\nTRANSLATION:", 1)[0]
                 if "Alice" in src:
@@ -2031,7 +2031,7 @@ class TestMemory(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             prompts.append((system, user))
             items = json.loads(user)["b"]
             return json.dumps({"t": ["[VI] " + s for s in items]})
@@ -2067,7 +2067,7 @@ class TestMemory(unittest.TestCase):
 
                 def fake(model, system, user, temperature, max_tokens, timeout,
                          json_mode=False, provider="openrouter",
-                         openrouter_delay=0.0, deepseek_delay=0.0):
+                         openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
                     systems.append((system, user))
                     if "Build continuity notes" in system:
                         src = user.split("SOURCE:\n", 1)[1].split("\n\nTRANSLATION:", 1)[0]
@@ -2118,7 +2118,7 @@ class TestPromptCacheSplit(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             calls.append((system, json.loads(user)))
             items = json.loads(user)["b"]
             return json.dumps({"t": ["[VI] " + s for s in items]})
@@ -2148,7 +2148,7 @@ class TestPromptCacheSplit(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             calls.append((system, json.loads(user)))
             items = json.loads(user)["b"]
             return json.dumps({"t": ["[VI] " + s for s in items]})
@@ -2182,7 +2182,7 @@ class TestPromptCacheSplit(unittest.TestCase):
 
         def spy(model, system, user, temperature, max_tokens, timeout,
                 json_mode=False, provider="openrouter",
-                openrouter_delay=0.0, deepseek_delay=0.0):
+                openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             calls.append(json.loads(user))
             return echo(model, system, user, temperature, max_tokens, timeout,
                         json_mode=json_mode, provider=provider,
@@ -2228,7 +2228,7 @@ class TestPromptCacheSplit(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             calls.append(json.loads(user))
             if len(calls) == 1:
                 return json.dumps({"t": ["Đây là bản dịch đoạn một."]})
@@ -2341,7 +2341,7 @@ class TestQaBlockFix(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             req = json.loads(user)
             seen.append(req)
             return json.dumps({"t": ["Đúng dòng hai."]})
@@ -2379,7 +2379,7 @@ class TestQaBlockFix(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             return json.dumps({"t": ["Nhìn mất ảnh rồi."]})
 
         old_tr, old_qa = te.translate, te.qa_review_document
@@ -2412,7 +2412,7 @@ class TestQaBlockFix(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             req = json.loads(user)
             seen.append(req)
             return json.dumps({"t": ["[VI] " + s for s in req["b"]]})
@@ -2496,7 +2496,7 @@ class TestMemoryEnhancements(unittest.TestCase):
 
             def fake(model, system, user, temperature, max_tokens, timeout,
                      json_mode=False, provider="openrouter",
-                     openrouter_delay=0.0, deepseek_delay=0.0):
+                     openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
                 calls.append(user)
                 quote = "Bob runs." if "Bob" in user else "unknown"
                 return json.dumps({"summary": "Tóm tắt", "notes": [
@@ -2526,7 +2526,7 @@ class TestPolishAndRobustness(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             calls.append(json.loads(user))
             return json.dumps({"t": [new]})
 
@@ -2558,7 +2558,7 @@ class TestPolishAndRobustness(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             return json.dumps({"t": ["Xin chào, cô nói."]})
 
         old_tr = te.translate

@@ -2085,7 +2085,6 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
     """
     user = chunk_user_payload(sources, context)
     last_err = None
-    opencode_kw = {"opencode_delay": opencode_delay} if is_opencode_provider(provider) else {}
 
     for attempt in range(retries + 1):
         try:
@@ -2095,7 +2094,7 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
                              provider=provider,
                              openrouter_delay=openrouter_delay,
                              deepseek_delay=deepseek_delay,
-                             **opencode_kw)
+                             opencode_delay=opencode_delay)
             items = parse_chunk_answer(resp, sources)
             if items is not None:
                 return items
@@ -2122,7 +2121,7 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
                          timeout=timeout, provider=provider,
                          openrouter_delay=openrouter_delay,
                          deepseek_delay=deepseek_delay,
-                         **opencode_kw).strip()
+                         opencode_delay=opencode_delay).strip()
         if resp.startswith("```"):
             resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
         if not resp:
@@ -2560,11 +2559,10 @@ def qa_review_document(src_text: str, dst_text: str, glossary: str, cast: str,
         user += "\n\nCAST:\n" + cast
     if instructions:
         user += "\n\nINSTRUCTIONS:\n" + instructions
-    opencode_kw = {"opencode_delay": opencode_delay} if is_opencode_provider(provider) else {}
     resp = translate(model, QA_SYSTEM_PROMPT, user, 0.1, min(max_tokens, 8000),
                      timeout, json_mode=True,
                      provider=provider, openrouter_delay=openrouter_delay,
-                     deepseek_delay=deepseek_delay, **opencode_kw)
+                     deepseek_delay=deepseek_delay, opencode_delay=opencode_delay)
     if resp.startswith("```"):
         resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
     return resp.strip()
@@ -3234,8 +3232,6 @@ def extract_chapter_memory(source_text: str, dst_text: str, args) -> tuple[str |
     except (TypeError, ValueError):
         max_tokens = 4000
     provider = getattr(args, "provider", DEFAULT_PROVIDER)
-    opencode_kw = ({"opencode_delay": getattr(args, "opencode_delay", 0.0)}
-                   if is_opencode_provider(provider) else {})
     resp = translate(
         model=getattr(args, "qa_model", None) or args.model,
         system=MEMORY_SYSTEM_PROMPT, user=user, temperature=0.1,
@@ -3243,7 +3239,7 @@ def extract_chapter_memory(source_text: str, dst_text: str, args) -> tuple[str |
         json_mode=True, provider=provider,
         openrouter_delay=getattr(args, "openrouter_delay", 0.0),
         deepseek_delay=getattr(args, "deepseek_delay", 0.0),
-        **opencode_kw,
+        opencode_delay=getattr(args, "opencode_delay", 0.0),
     )
     return parse_memory_response(resp, source_text)
 
@@ -3850,13 +3846,12 @@ def translate_text(text, src, dst, model, temperature, max_tokens, timeout, glos
         with open(cast, encoding="utf-8") as f:
             ct = "\n".join(parse_cast(f.read())[0])
     ins = _read_clean(instructions) if instructions else ""
-    opencode_kw = {"opencode_delay": opencode_delay} if is_opencode_provider(provider) else {}
     try:
         print(translate(model=model, system=system_prompt(src, dst, gl, ct, json_mode=False, instructions=ins),
                         user=text, temperature=temperature, max_tokens=max_tokens,
                         timeout=timeout, provider=provider,
                         openrouter_delay=openrouter_delay, deepseek_delay=deepseek_delay,
-                        **opencode_kw))
+                        opencode_delay=opencode_delay))
         return 0
     except (ServerError, BackendRequest, RuntimeError) as e:
         sys.stderr.write(f"Remote API failed: {e}\n")
@@ -4190,15 +4185,13 @@ def qa_and_fix_chapter(book, doc, new_html, args, glossary_text, cast_text, cast
             return new_html, "", None
         src_text = BeautifulSoup(src_html, "html.parser").get_text("\n")
         dst_text = BeautifulSoup(new_html, "html.parser").get_text("\n")
-        qa_opencode_kw = ({"opencode_delay": getattr(args, "opencode_delay", 0.0)}
-                          if is_opencode_provider(args.provider) else {})
         report = qa_review_document(
             src_text, dst_text, glossary_text, cast_text, instructions_text,
             args.qa_model or args.model,
             args.max_tokens, args.timeout,
             args.provider, getattr(args, "openrouter_delay", 0.0),
             getattr(args, "deepseek_delay", 0.0),
-            **qa_opencode_kw)
+            getattr(args, "opencode_delay", 0.0))
         _atomic_write_text(qa_path_json, report + "\n")
         note = "QA written"
         if len(src_text) > QA_CHAR_CAP or len(dst_text) > QA_CHAR_CAP:
@@ -4676,15 +4669,13 @@ def build_glossary(book: dict, args) -> list:
     )
 
     def call(sys_prompt, user):
-        opencode_kw = ({"opencode_delay": getattr(args, "opencode_delay", 0.0)}
-                       if is_opencode_provider(args.provider) else {})
         try:
             return translate(model=args.model, system=sys_prompt, user=user,
                              temperature=args.temperature, max_tokens=args.max_tokens,
                              timeout=args.timeout, json_mode=False,
                              provider=args.provider, openrouter_delay=getattr(args, "openrouter_delay", 0.0),
                              deepseek_delay=getattr(args, "deepseek_delay", 0.0),
-                             **opencode_kw)
+                             opencode_delay=getattr(args, "opencode_delay", 0.0))
         except (ServerError, BackendRequest, RuntimeError) as e:
             print(f"  [warn] glossary call failed: {e}", file=sys.stderr)
             return ""
