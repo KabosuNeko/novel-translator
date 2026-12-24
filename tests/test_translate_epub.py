@@ -867,6 +867,13 @@ class TestQaUnreadableReport(unittest.TestCase):
             self.assertTrue(te._chapter_qa_blocked(tmp, "c1.xhtml"))
 
 
+class TestFixCandidateGuard(unittest.TestCase):
+    def test_brackets_from_the_book_are_not_a_leak(self):
+        src = "<p>[[Skill]] up</p>"
+        self.assertEqual(te._fix_candidate_valid(src, "<p>[[Skill]] tăng</p>"), (True, ""))
+        self.assertFalse(te._fix_candidate_valid("<p>Skill up</p>", "<p>[[i]]Skill</p>")[0])
+
+
 class TestQaTerms(unittest.TestCase):
     def test_write_qa_terms_dedupes_and_is_append_only(self):
         with tempfile.TemporaryDirectory() as tmp:

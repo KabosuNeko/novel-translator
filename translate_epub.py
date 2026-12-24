@@ -3970,9 +3970,10 @@ def _fix_candidate_valid(src_html: str, candidate: str):
         return False, "empty candidate"
     if _structure_signature(src_html) != _structure_signature(candidate):
         return False, "structure changed"
+    src_text = BeautifulSoup(src_html, "html.parser").get_text("\n")
     text = BeautifulSoup(candidate, "html.parser").get_text("\n")
     for needle in ("[[", "]]", "\ue000", "\ue001", "\ue002", "\ue003"):
-        if needle in text:
+        if needle in text and needle not in src_text:
             return False, "internal syntax leak"
     return True, ""
 
