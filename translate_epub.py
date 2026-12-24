@@ -3773,6 +3773,9 @@ def main():
                 changed[doc] = new_html.encode("utf-8")
                 ok_docs += 1
     print(f"Translated {ok_docs}/{total} documents in {(time.time()-t0)/60:.1f} min.")
+    # Pages without text are never in `changed` either; only count real chapters.
+    failed = [doc for doc in book["spine"] if doc not in changed and _parse_chapter_blocks(
+        book["entries"].get(doc, b"").decode("utf-8", errors="replace"))[1]]
     if args.cache_dir and not args.no_cache and write_meta_allowed:
         write_cache_model(args.cache_dir, args.model)
         write_cache_meta(args.cache_dir, fingerprint, cache_payload)
@@ -3805,6 +3808,10 @@ def main():
             print(summary)
     except Exception as e:
         print(f"ERROR writing output EPUB: {e}", file=sys.stderr)
+        sys.exit(1)
+    if failed:
+        print(f"ERROR: {len(failed)} chapter(s) left untranslated, run again to retry: "
+              + ", ".join(failed), file=sys.stderr)
         sys.exit(1)
 
 

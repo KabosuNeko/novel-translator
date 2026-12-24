@@ -2475,6 +2475,38 @@ class TestBuildGlossary(unittest.TestCase):
                          ["Alice\tA"])
 
 
+class TestFailedChapterExitCode(unittest.TestCase):
+    def _main(self, *flags):
+        def fake(user, **_kw):
+            if "BAD" in user:
+                raise te.BackendRequest("boom")
+            return json.dumps({"t": ["[VI] " + s for s in json.loads(user)["b"]]})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            book = os.path.join(tmp, "b.epub")
+            te.make_sample(book, "en")
+            loaded = te.read_epub(book)
+            doc = loaded["spine"][-1]
+            loaded["entries"][doc] = b"<html><body><p>BAD</p></body></html>" if flags else b"<html><body/></html>"
+            with mock.patch.object(te, "read_epub", return_value=loaded), \
+                    mock.patch.object(te, "translate", side_effect=fake), \
+                    mock.patch.object(te.time, "sleep"), \
+                    mock.patch("sys.argv", ["t", book, "--no-qa-chapter", "--retries", "0"]), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    te.main()
+                    code = 0
+                except SystemExit as e:
+                    code = e.code
+            return code, doc in err.getvalue().splitlines()[-1] if flags else None, \
+                os.path.exists(os.path.join(tmp, "b_vi.epub"))
+
+    def test_failed_chapter_is_reported_and_textless_page_is_not(self):
+        self.assertEqual(self._main("bad"), (1, True, True))
+        self.assertEqual(self._main(), (0, None, True))
+
+
 class TestTargetScripts(unittest.TestCase):
     def test_target_language_script_is_not_a_residue(self):
         for dst_lang, dst in (("ja", "こんにちは、世界。"), ("ko", "안녕하세요."), ("zh", "你好。")):
