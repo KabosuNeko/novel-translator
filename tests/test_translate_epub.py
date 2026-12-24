@@ -11,6 +11,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import types
 import unittest
 import zipfile
@@ -1054,7 +1055,7 @@ class TestBatchApi(unittest.TestCase):
                te.urllib.error.HTTPError("u", 502, "bad", {}, io.BytesIO(b"{}")),
                io.BytesIO(b'{"status": "completed"}')]
         with mock.patch.object(te.urllib.request, "urlopen", side_effect=seq), \
-                mock.patch.object(te, "_openrouter_key", return_value="k"), \
+                mock.patch.object(te, "OPENROUTER_KEYS", ["k"]), \
                 mock.patch.object(te.time, "sleep"):
             self.assertEqual(te.batch_wait("b", poll=1, timeout=60)["status"], "completed")
 
@@ -2711,12 +2712,12 @@ class TestOpenCodeProvider(unittest.TestCase):
         return fake_urlopen
 
     def test_routes_payg_and_go_to_different_urls_and_tracks_usage(self):
-        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._OPENCODE_KEY_IDX
+        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._KEY_IDX["OPENCODE"]
         saved_usage = dict(te.USAGE)
         saved_open = te.urllib.request.urlopen
         captured = []
         te.OPENCODE_KEYS[:] = ["oc_sk_test"]
-        te._OPENCODE_KEY_IDX = 0
+        te._KEY_IDX["OPENCODE"] = 0
         for k in te.USAGE:
             te.USAGE[k] = 0 if k != "cost" else 0.0
         te.urllib.request.urlopen = self._fake_urlopen(captured)
@@ -2731,7 +2732,7 @@ class TestOpenCodeProvider(unittest.TestCase):
         finally:
             te.urllib.request.urlopen = saved_open
             te.OPENCODE_KEYS[:] = saved_keys
-            te._OPENCODE_KEY_IDX = saved_idx
+            te._KEY_IDX["OPENCODE"] = saved_idx
             te.USAGE.update(saved_usage)
         self.assertEqual(len(captured), 2)
         self.assertEqual(captured[0][0], te.OPENCODE_URL)
@@ -2746,10 +2747,10 @@ class TestOpenCodeProvider(unittest.TestCase):
         self.assertAlmostEqual(usage["cost"], 0.0084)
 
     def test_free_model_403_explains_script_restriction(self):
-        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._OPENCODE_KEY_IDX
+        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._KEY_IDX["OPENCODE"]
         saved_open = te.urllib.request.urlopen
         te.OPENCODE_KEYS[:] = ["oc_sk_test"]
-        te._OPENCODE_KEY_IDX = 0
+        te._KEY_IDX["OPENCODE"] = 0
 
         def deny(req, timeout=0):
             raise te.urllib.error.HTTPError(
@@ -2766,7 +2767,7 @@ class TestOpenCodeProvider(unittest.TestCase):
         finally:
             te.urllib.request.urlopen = saved_open
             te.OPENCODE_KEYS[:] = saved_keys
-            te._OPENCODE_KEY_IDX = saved_idx
+            te._KEY_IDX["OPENCODE"] = saved_idx
 
     def test_main_default_model_for_opencode_and_go(self):
         import sys
@@ -2803,11 +2804,11 @@ class TestOpenCodeProvider(unittest.TestCase):
                               "opencode": {"list_cost": 0.0042, "allowance": 0.0012}},
                 }).encode()
 
-        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._OPENCODE_KEY_IDX
+        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._KEY_IDX["OPENCODE"]
         saved_usage = dict(te.USAGE)
         saved_open = te.urllib.request.urlopen
         te.OPENCODE_KEYS[:] = ["oc_sk_test"]
-        te._OPENCODE_KEY_IDX = 0
+        te._KEY_IDX["OPENCODE"] = 0
         for k in te.USAGE:
             te.USAGE[k] = 0 if k != "cost" else 0.0
         te.urllib.request.urlopen = lambda req, timeout=0: Resp()
@@ -2818,7 +2819,7 @@ class TestOpenCodeProvider(unittest.TestCase):
         finally:
             te.urllib.request.urlopen = saved_open
             te.OPENCODE_KEYS[:] = saved_keys
-            te._OPENCODE_KEY_IDX = saved_idx
+            te._KEY_IDX["OPENCODE"] = saved_idx
             te.USAGE.update(saved_usage)
         self.assertEqual(usage["cost"], 0.0)
         self.assertAlmostEqual(usage["list_cost"], 0.0042)
@@ -3046,7 +3047,7 @@ class TestRetryHelper(unittest.TestCase):
             with mock.patch.object(te.time, "sleep"):
                 return te._chat_with_retry(
                     "Test", "https://example.invalid/chat", ["key"],
-                    lambda: "key", lambda: None, lambda: {"model": "m"},
+                    lambda: "key", lambda: {"model": "m"},
                     lambda key: {"Authorization": "Bearer " + key}, 5, **kwargs)
         finally:
             te.urllib.request.urlopen = saved_open
@@ -3069,7 +3070,7 @@ class TestRetryHelper(unittest.TestCase):
             try:
                 self.assertEqual(te._chat_with_retry(
                     "Test", "https://example.invalid/chat", ["key"],
-                    lambda: "key", lambda: None, lambda: {"model": "m"},
+                    lambda: "key", lambda: {"model": "m"},
                     lambda key: {"Authorization": "Bearer " + key}, 5,
                     retry_default=7.0), "ok")
             finally:
@@ -3099,7 +3100,7 @@ class TestRetryHelper(unittest.TestCase):
                 mock.patch.object(te.time, "sleep"):
             self.assertEqual(te._chat_with_retry(
                 "Test", "https://example.invalid/chat", ["k1", "k2"],
-                lambda: next(pool), lambda: None, lambda: {"model": "m"},
+                lambda: next(pool), lambda: {"model": "m"},
                 lambda key: {"Authorization": "Bearer " + key}, 5,
                 quota_markers=("quota",)), "ok")
         self.assertEqual(used, ["Bearer k1", "Bearer k2"])
@@ -3120,6 +3121,40 @@ class TestRetryHelper(unittest.TestCase):
             raise TimeoutError("read timed out")    # urlopen does not wrap this one
         with self.assertRaises(te.ServerError):
             self._call(slow)
+
+
+class TestKeyRotation(unittest.TestCase):
+    def test_parallel_calls_never_share_a_key(self):
+        """Two threads used to read the same key before either one rotated."""
+        seen = []
+
+        def urlopen(req, timeout=0):
+            seen.append(req.get_header("Authorization"))
+            both_picked.wait(timeout=5)
+            return io.BytesIO(b'{"choices": [{"message": {"content": "ok"}}]}')
+
+        both_picked = threading.Barrier(2)
+
+        with mock.patch.object(te, "OPENROUTER_KEYS", ["k1", "k2"]), \
+                mock.patch.dict(te._KEY_IDX, OPENROUTER=0), \
+                mock.patch.object(te.urllib.request, "urlopen", urlopen):
+            threads = [threading.Thread(target=te._translate_openrouter,
+                                        args=("m", "s", "u", 0.1, 10, 5)) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(sorted(seen), ["Bearer k1", "Bearer k2"])
+
+    def test_batch_polls_with_the_key_that_submitted(self):
+        with mock.patch.object(te, "OPENROUTER_KEYS", ["k1", "k2"]), \
+                mock.patch.dict(te._KEY_IDX, OPENROUTER=1), \
+                mock.patch.object(te.urllib.request, "urlopen",
+                                  side_effect=lambda *a, **k: io.BytesIO(b"{}")) as opened:
+            te._batch_call("POST", "https://example.invalid", {})
+            te._batch_call("GET", "https://example.invalid")
+        self.assertEqual({c.args[0].get_header("Authorization") for c in opened.call_args_list},
+                         {"Bearer k2"})
 
 
 class TestEnvKeys(unittest.TestCase):

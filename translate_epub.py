@@ -232,73 +232,32 @@ def _collect_env_keys(prefix: str) -> list:
 
 
 OPENROUTER_KEYS = _collect_env_keys("OPENROUTER_API_KEY")
-_OPENROUTER_KEY_IDX = 0
 DEEPSEEK_KEYS = _collect_env_keys("DEEPSEEK_API_KEY")
-_DEEPSEEK_KEY_IDX = 0
 OPENCODE_KEYS = _collect_env_keys("OPENCODE_API_KEY")
-_OPENCODE_KEY_IDX = 0
 
-# --parallel translates chapters in threads; key selection/rotation is shared
-# global state, so it must be atomic to avoid two threads using the same key.
+_KEY_HELP = {
+    "OPENROUTER": "Add it to .env as OPENROUTER_API_KEY=... "
+                  "(get one at https://openrouter.ai/settings/keys)",
+    "DEEPSEEK": "Add it to .env as DEEPSEEK_API_KEY=... "
+                "(get one at https://platform.deepseek.com/api_keys)",
+    "OPENCODE": "Create a Console personal or "
+                "service-account API key at https://opencode.ai/console "
+                "(oc_sk_...) and add OPENCODE_API_KEY=... to .env",
+}
+_KEY_IDX = dict.fromkeys(_KEY_HELP, 0)
+# --parallel translates chapters in threads: picking a key and moving to the next
+# one must be a single step, or two threads get the same key.
 _KEY_LOCK = threading.Lock()
 
 
-def _openrouter_key() -> str:
-    global _OPENROUTER_KEY_IDX
+def _api_key(name: str, keys: list, rotate: bool = True) -> str:
+    if not keys:
+        raise RuntimeError(f"{name}_API_KEY is not set. {_KEY_HELP[name]}")
     with _KEY_LOCK:
-        if not OPENROUTER_KEYS:
-            raise RuntimeError(
-                "OPENROUTER_API_KEY is not set. Add it to .env as OPENROUTER_API_KEY=... "
-                "(get one at https://openrouter.ai/settings/keys)"
-            )
-        if _OPENROUTER_KEY_IDX >= len(OPENROUTER_KEYS):
-            _OPENROUTER_KEY_IDX = 0
-        return OPENROUTER_KEYS[_OPENROUTER_KEY_IDX]
-
-
-def _rotate_openrouter_key() -> None:
-    global _OPENROUTER_KEY_IDX
-    with _KEY_LOCK:
-        _OPENROUTER_KEY_IDX += 1
-
-
-def _deepseek_key() -> str:
-    global _DEEPSEEK_KEY_IDX
-    with _KEY_LOCK:
-        if not DEEPSEEK_KEYS:
-            raise RuntimeError(
-                "DEEPSEEK_API_KEY is not set. Add it to .env as DEEPSEEK_API_KEY=... "
-                "(get one at https://platform.deepseek.com/api_keys)"
-            )
-        if _DEEPSEEK_KEY_IDX >= len(DEEPSEEK_KEYS):
-            _DEEPSEEK_KEY_IDX = 0
-        return DEEPSEEK_KEYS[_DEEPSEEK_KEY_IDX]
-
-
-def _rotate_deepseek_key() -> None:
-    global _DEEPSEEK_KEY_IDX
-    with _KEY_LOCK:
-        _DEEPSEEK_KEY_IDX += 1
-
-
-def _opencode_key() -> str:
-    global _OPENCODE_KEY_IDX
-    with _KEY_LOCK:
-        if not OPENCODE_KEYS:
-            raise RuntimeError(
-                "OPENCODE_API_KEY is not set. Create a Console personal or "
-                "service-account API key at https://opencode.ai/console "
-                "(oc_sk_...) and add OPENCODE_API_KEY=... to .env"
-            )
-        if _OPENCODE_KEY_IDX >= len(OPENCODE_KEYS):
-            _OPENCODE_KEY_IDX = 0
-        return OPENCODE_KEYS[_OPENCODE_KEY_IDX]
-
-
-def _rotate_opencode_key() -> None:
-    global _OPENCODE_KEY_IDX
-    with _KEY_LOCK:
-        _OPENCODE_KEY_IDX += 1
+        key = keys[_KEY_IDX[name] % len(keys)]
+        if rotate:
+            _KEY_IDX[name] += 1
+    return key
 
 INLINE_TAGS = ("a", "i", "em", "b", "strong", "u", "sup", "sub", "ruby", "rt", "rp", "span", "code")
 KEEP_ATTRS = {
@@ -1603,8 +1562,7 @@ def _deepseek_payload(model: str, system: str, user: str, temperature: float,
     return payload
 
 
-def _chat_with_retry(label, url, keys, get_key, rotate_key, make_payload, make_headers,
-                     timeout, *, delay=0.0, retry_default=10.0, quota_markers=(),
+def _chat_with_retry(label, url, keys, get_key, make_payload, make_headers, timeout, *, delay=0.0, retry_default=10.0, quota_markers=(),
                      quota_note="", backend_codes=(500, 502, 503), outer_wait=2.0,
                      http_hook=None) -> str:
     """Shared key-rotation/retry loop for OpenAI-compat chat providers."""
@@ -1616,7 +1574,6 @@ def _chat_with_retry(label, url, keys, get_key, rotate_key, make_payload, make_h
             if delay:
                 time.sleep(delay)
             key = get_key()
-            rotate_key()
             payload = make_payload()
             req = urllib.request.Request(
                 url, data=json.dumps(payload).encode(), headers=make_headers(key))
@@ -1666,7 +1623,7 @@ def _translate_deepseek(model: str, system: str, user: str, temperature: float,
                         delay: float = 0.0) -> str:
     """Call DeepSeek official API (https://api.deepseek.com)."""
     return _chat_with_retry(
-        "DeepSeek", DEEPSEEK_URL, DEEPSEEK_KEYS, _deepseek_key, _rotate_deepseek_key,
+        "DeepSeek", DEEPSEEK_URL, DEEPSEEK_KEYS, lambda: _api_key("DEEPSEEK", DEEPSEEK_KEYS),
         lambda: _deepseek_payload(model, system, user, temperature, max_tokens, json_mode),
         lambda key: {
             "Content-Type": "application/json",
@@ -1724,7 +1681,7 @@ def _translate_opencode(model: str, system: str, user: str, temperature: float,
         return None
 
     return _chat_with_retry(
-        "OpenCode", url, OPENCODE_KEYS, _opencode_key, _rotate_opencode_key,
+        "OpenCode", url, OPENCODE_KEYS, lambda: _api_key("OPENCODE", OPENCODE_KEYS),
         lambda: _opencode_payload(model, system, user, temperature, max_tokens, json_mode),
         _opencode_headers, timeout, delay=delay, retry_default=30.0,
         quota_markers=("per day", "quota"), quota_note=" (quota/rate limit)",
@@ -1781,8 +1738,8 @@ def _translate_openrouter(model: str, system: str, user: str, temperature: float
     surfaced instead of silently degrading.
     """
     return _chat_with_retry(
-        "OpenRouter", OPENROUTER_URL, OPENROUTER_KEYS, _openrouter_key,
-        _rotate_openrouter_key,
+        "OpenRouter", OPENROUTER_URL, OPENROUTER_KEYS,
+        lambda: _api_key("OPENROUTER", OPENROUTER_KEYS),
         lambda: _openrouter_payload(model, system, user, temperature, max_tokens, json_mode),
         _openrouter_headers, timeout, delay=delay, retry_default=60.0,
         quota_markers=("per day",), quota_note=" (daily quota exhausted)",
@@ -4422,7 +4379,8 @@ def _batch_call(method: str, url: str, payload: dict | None = None, timeout: int
         req = urllib.request.Request(
             url, method=method,
             data=json.dumps(payload).encode() if payload is not None else None,
-            headers=_openrouter_headers(_openrouter_key()))
+            # A batch belongs to the key that submitted it: polling must not rotate.
+            headers=_openrouter_headers(_api_key("OPENROUTER", OPENROUTER_KEYS, rotate=False)))
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode())
