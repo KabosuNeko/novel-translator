@@ -1947,6 +1947,7 @@ def parse_chunk_answer(resp: str, sources: list) -> list | None:
         return None
     # Some models (e.g. deepseek-v3.2) wrap JSON answers in a ```json code
     # fence; strip it or json.loads fails at the first backtick.
+    resp = resp.strip()
     if resp.startswith("```"):
         resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
     try:

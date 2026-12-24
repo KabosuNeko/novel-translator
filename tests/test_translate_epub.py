@@ -102,6 +102,9 @@ class TestCopiedContext(unittest.TestCase):
 
 
 class TestParseChunkAnswer(unittest.TestCase):
+    def test_fence_after_a_blank_line(self):
+        self.assertEqual(te.parse_chunk_answer('\n```json\n{"t": ["x"]}\n```', ["a"]), ["x"])
+
     def test_input_echo_is_not_a_translation(self):
         """{"b": [...]} is the request shape; accepting it would write the
         source back as the translation without any error."""
