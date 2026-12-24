@@ -63,6 +63,25 @@ class TestInlineProtect(unittest.TestCase):
         self.assertFalse(ok)
 
 
+class TestOversizedBlock(unittest.TestCase):
+    def test_split_paragraph_is_one_block_again_in_the_output(self):
+        """Left split, it repeated the id, added table cells, and made lint report
+        a structure change that no paid fix round could repair."""
+        text = "Aa bb cc dd. " * 60
+        src = f'<table><tr><td id="n1">{text}</td></tr></table><p id="n2">{text}</p>'
+        sent = []
+        book = {"entries": {"c.xhtml": src.encode()}}
+        with mock.patch.object(te, "translate", _echo_translate(sent)):
+            out = te.translate_document(book, "c.xhtml", _doc_args(chunk_size=200), "", "", "")
+        self.assertGreater(len(sent), 2)
+        soup = BeautifulSoup(out, "html.parser")
+        self.assertEqual([len(soup.find_all(id=i)) for i in ("n1", "n2")], [1, 1])
+        self.assertEqual(len(soup.find_all("td")), 1)
+        self.assertEqual(soup.p.get_text().count("Aa bb cc dd."), 60)
+        self.assertNotIn(".[VI]", soup.p.get_text())
+        self.assertNotIn("STRUCTURE", [f["type"] for f in te.lint_chapter(src, out, "en", "vi")])
+
+
 class TestLiteralMarkup(unittest.TestCase):
     """Text that only looks like markup is prose; hidden nodes are not."""
     HTML = "<body><p>&lt;Level Up&gt; Rank <i>&lt;B&gt;</i> &amp; 3 &lt; 5<br/>x</p></body>"

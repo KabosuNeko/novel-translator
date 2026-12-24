@@ -1425,7 +1425,19 @@ def _split_block(block, soup, max_chars: int, max_words: int) -> list:
     parts = _split_tag_parts(block, soup, max_chars, max_words)
     block.insert_after(*parts)
     block.decompose()
+    for part in parts[1:]:
+        part.split_from = parts[0]
     return parts
+
+
+def _rejoin_split_blocks(soup) -> None:
+    """Undo _split_block once every part is translated."""
+    for part in soup.find_all(True):
+        first = part.__dict__.get("split_from")
+        if first is not None:
+            first.append(" ")
+            first.extend(list(part.contents))
+            part.decompose()
 
 
 _SCENE_BREAK_RE = re.compile(
@@ -2396,6 +2408,7 @@ def _read_cache_html(path: str):
 def finish_document(soup, args, system, fallback_system, cache_path, cache_write: bool = True,
                     glossary_text: str = "") -> str:
     """Translate image alt/title captions, serialize and cache the document."""
+    _rejoin_split_blocks(soup)
     translate_img_attrs(soup, args.model, system, fallback_system, args.temperature,
                         args.max_tokens, args.timeout, args.retries,
                         getattr(args, "provider", DEFAULT_PROVIDER),
