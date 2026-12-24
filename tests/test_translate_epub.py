@@ -2456,6 +2456,25 @@ class TestFuriganaEvidence(unittest.TestCase):
         self.assertEqual(out, "<p>Đọc chữ Hán.</p>")
 
 
+class TestBuildGlossary(unittest.TestCase):
+    def _build(self, *answers):
+        book = {"spine": ["c1.xhtml", "c2.xhtml"],
+                "entries": {"c1.xhtml": b"<p>a</p>", "c2.xhtml": b"<p>b</p>"}}
+        with mock.patch.object(te, "translate", side_effect=answers), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return te.build_glossary(book, _doc_args())
+
+    def test_fenced_answers_and_wrong_shapes(self):
+        pair = '{"translations": [{"term": "Alice", "translation": "A"}, "junk"]}'
+        self.assertEqual(self._build('```json\n{"terms": ["Alice", "Alice", 7]}\n```', pair, "[]"),
+                         ["Alice\tA"])
+
+    def test_term_is_retried_after_a_failed_call(self):
+        self.assertEqual(self._build('{"terms": ["Alice"]}', "bad", '{"terms": ["Alice"]}',
+                                     '{"translations": [{"term": "Alice", "translation": "A"}]}'),
+                         ["Alice\tA"])
+
+
 class TestTargetScripts(unittest.TestCase):
     def test_target_language_script_is_not_a_residue(self):
         for dst_lang, dst in (("ja", "こんにちは、世界。"), ("ko", "안녕하세요."), ("zh", "你好。")):

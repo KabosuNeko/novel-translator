@@ -1943,6 +1943,14 @@ def system_prompt(src: str, dst: str, glossary: str, cast: str, json_mode: bool,
     return base
 
 
+def _strip_fence(text: str) -> str:
+    """Drop the ```json fence some models wrap around an answer."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n?", "", text).rstrip("`\n ")
+    return text
+
+
 def parse_chunk_answer(resp: str, sources: list) -> list | None:
     """Parse one chunk answer into a translation per source, or None.
 
@@ -1952,13 +1960,8 @@ def parse_chunk_answer(resp: str, sources: list) -> list | None:
     """
     if not isinstance(resp, str):
         return None
-    # Some models (e.g. deepseek-v3.2) wrap JSON answers in a ```json code
-    # fence; strip it or json.loads fails at the first backtick.
-    resp = resp.strip()
-    if resp.startswith("```"):
-        resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
     try:
-        parsed = json.loads(resp)
+        parsed = json.loads(_strip_fence(resp))
     except Exception:
         return None
     if not isinstance(parsed, dict):
@@ -2078,14 +2081,12 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
                      "into the output):\n" + context)
     out = []
     for s in sources:
-        resp = translate(model=model, system=fb_system, user=s,
-                         temperature=temperature, max_tokens=max_tokens,
-                         timeout=timeout, provider=provider,
-                         openrouter_delay=openrouter_delay,
-                         deepseek_delay=deepseek_delay,
-                         opencode_delay=opencode_delay).strip()
-        if resp.startswith("```"):
-            resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
+        resp = _strip_fence(translate(model=model, system=fb_system, user=s,
+                                      temperature=temperature, max_tokens=max_tokens,
+                                      timeout=timeout, provider=provider,
+                                      openrouter_delay=openrouter_delay,
+                                      deepseek_delay=deepseek_delay,
+                                      opencode_delay=opencode_delay))
         if not resp:
             raise BackendRequest(f"{provider}: empty answer for block")
         out.append(strip_copied_context([resp], context)[0])
@@ -2525,9 +2526,7 @@ def qa_review_document(src_text: str, dst_text: str, glossary: str, cast: str,
                      timeout, json_mode=True,
                      provider=provider, openrouter_delay=openrouter_delay,
                      deepseek_delay=deepseek_delay, opencode_delay=opencode_delay)
-    if resp.startswith("```"):
-        resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
-    return resp.strip()
+    return _strip_fence(resp)
 
 
 QA_FIX_HEADER = (
@@ -3175,11 +3174,8 @@ def _valid_memory_note(note, source_text: str):
 def parse_memory_response(resp: str, source_text: str) -> tuple[str | None, list]:
     if not isinstance(resp, str):
         return None, []
-    text = resp.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-zA-Z]*\n?", "", text).rstrip("`\n ")
     try:
-        payload = json.loads(text)
+        payload = json.loads(_strip_fence(resp))
     except ValueError:
         return None, []
     if not isinstance(payload, dict):
@@ -4635,23 +4631,26 @@ def build_glossary(book: dict, args) -> list:
             continue
         resp = call(extract_sys, text[:6000])
         try:
-            terms = json.loads(resp).get("terms") or []
+            terms = json.loads(_strip_fence(resp)).get("terms") or []
         except Exception:
             print(f"  [warn] glossary extraction JSON for {name}: {resp[:120]!r}", file=sys.stderr)
             continue
-        terms = [t for t in terms if t and t not in seen]
+        terms = [t for t in dict.fromkeys(filter(lambda t: isinstance(t, str), terms))
+                 if t and t not in seen]
         if not terms:
             continue
-        seen.update(terms)
         tr = call(translate_sys, "\n".join(terms))
         try:
-            items = json.loads(tr).get("translations") or []
+            items = json.loads(_strip_fence(tr)).get("translations") or []
         except Exception:
             print(f"  [warn] glossary translation JSON for {name}: {tr[:120]!r}", file=sys.stderr)
             continue
+        seen.update(terms)
         for it in items:
-            src = (it.get("term") or "").strip()
-            dst = (it.get("translation") or "").strip()
+            if not isinstance(it, dict):
+                continue
+            src = str(it.get("term") or "").strip()
+            dst = str(it.get("translation") or "").strip()
             if src and dst and "\t" not in src and "\t" not in dst:
                 out.append(f"{src}\t{dst}")
     return out
