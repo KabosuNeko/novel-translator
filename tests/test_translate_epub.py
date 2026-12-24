@@ -2370,6 +2370,16 @@ class TestLintAndAudit(unittest.TestCase):
                 self.assertIn(tag, joined)
 
 
+class TestTargetScripts(unittest.TestCase):
+    def test_target_language_script_is_not_a_residue(self):
+        for dst_lang, dst in (("ja", "こんにちは、世界。"), ("ko", "안녕하세요."), ("zh", "你好。")):
+            found = te.lint_chapter("<p>Hello.</p>", f"<p>{dst}</p>", "en", dst_lang)
+            self.assertNotIn("UNTRANSLATED", [f["type"] for f in found], dst_lang)
+            self.assertEqual(te._residual_script_labels(dst, "ja", dst_lang), [])
+        self.assertEqual(te._residual_script_labels("こ 한 你 Я", "ja", "vi"),
+                         ["kana", "hangul", "han", "cyrillic"])
+
+
 class TestLintFurigana(unittest.TestCase):
     def test_readings_do_not_split_source_terms(self):
         src = "<p><ruby>約束<rt>やくそく</rt></ruby>を守る。</p>"

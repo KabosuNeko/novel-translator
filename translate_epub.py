@@ -2582,6 +2582,26 @@ _VN_AI_ISM_PATTERNS = (
 )
 
 
+def _foreign_scripts(src_lang: str, dst_lang: str) -> list:
+    """Scripts that can only be untranslated residue in the target language (Han
+    for CJK sources or Vietnamese, where names must be romanized)."""
+    src, dst = src_lang.lower(), dst_lang.lower()
+    scripts = []
+    if dst != "ja":
+        scripts.append(("kana", _KANA_RE))
+    if dst != "ko":
+        scripts.append(("hangul", _HANGUL_RE))
+    if dst == "vi" or (src in ("ja", "zh") and dst not in ("ja", "zh")):
+        scripts.append(("han", _HAN_RE))
+    if dst == "vi" or (src == "ru" and dst != "ru"):
+        scripts.append(("cyrillic", _CYRILLIC_RE))
+    return scripts
+
+
+def _residual_script_labels(text: str, src_lang: str, dst_lang: str) -> list:
+    return [label for label, rx in _foreign_scripts(src_lang, dst_lang) if rx.search(text or "")]
+
+
 def _lint_finding(sev: str, typ: str, detail: str, src: str = "", dst: str = "") -> dict:
     return {
         "severity": sev,
@@ -2650,14 +2670,7 @@ def lint_chapter(src_html: str, dst_html: str, src_lang: str = "", dst_lang: str
             f"scene marker count {dst_scenes} != source {src_scenes}",
             first_src_quote(), first_dst_quote()))
 
-    # Residual source scripts in the target (kana/hangul/cyrillic always; Han
-    # for CJK sources or Vietnamese target where names must be romanized).
-    scripts = [("kana", _KANA_RE), ("hangul", _HANGUL_RE)]
-    if src_lang.lower() in ("ja", "zh") or dst_lang.lower() == "vi":
-        scripts.append(("han", _HAN_RE))
-    if src_lang.lower() == "ru" or dst_lang.lower() == "vi":
-        scripts.append(("cyrillic", _CYRILLIC_RE))
-    for label, rx in scripts:
+    for label, rx in _foreign_scripts(src_lang, dst_lang):
         hit_idx = next((i for i, t in enumerate(dst_texts) if rx.search(t)), None)
         if hit_idx is not None:
             src_q = src_texts[hit_idx] if hit_idx < len(src_texts) else first_src_quote()
@@ -3843,19 +3856,6 @@ def _token_plain(text: str) -> str:
 
 def _placeholder_ids(text: str) -> collections.Counter:
     return collections.Counter(int(i) for i in PLACEHOLDER_RE.findall(text or ""))
-
-
-def _residual_script_labels(text: str, src_lang: str, dst_lang: str) -> list:
-    labels = []
-    checks = [("kana", _KANA_RE), ("hangul", _HANGUL_RE)]
-    if src_lang.lower() in ("ja", "zh") or dst_lang.lower() == "vi":
-        checks.append(("han", _HAN_RE))
-    if src_lang.lower() == "ru" or dst_lang.lower() == "vi":
-        checks.append(("cyrillic", _CYRILLIC_RE))
-    for label, rx in checks:
-        if rx.search(text or ""):
-            labels.append(label)
-    return labels
 
 
 def _map_findings_to_blocks(findings: list, src_texts: list, dst_texts: list):
