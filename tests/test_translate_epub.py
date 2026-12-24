@@ -82,6 +82,14 @@ class TestLiteralMarkup(unittest.TestCase):
         self.assertEqual(BeautifulSoup(out, "html.parser").p.get_text(),
                          "[VI] <Level Up> Rank <B> & 3 < 5x")
 
+    def test_comments_are_never_sent_or_shown(self):
+        sent, out = self._echo("<body><!-- top --><p>Hello<!-- secret --> world<?pb n='1'?></p>"
+                               "<blockquote><!-- c --><p>one</p><p>two</p></blockquote></body>")
+        self.assertEqual(sent, ["Hello world", "one", "two"])
+        soup = BeautifulSoup(out, "html.parser")
+        self.assertNotIn("secret", out)
+        self.assertEqual(len(soup.find_all("p")), 3)
+
 class TestParseChunkAnswer(unittest.TestCase):
     def test_input_echo_is_not_a_translation(self):
         """{"b": [...]} is the request shape; accepting it would write the

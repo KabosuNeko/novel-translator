@@ -40,6 +40,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import unquote
 
 from bs4 import BeautifulSoup, NavigableString
+from bs4.element import CData, PreformattedString
 
 DEFAULT_PROVIDER = "openrouter"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -1062,6 +1063,11 @@ _CONTAINER_TAGS = ("body", "section", "article", "aside", "header", "footer",
 _SKIP_TAGS = ("script", "style", "template", "head", "title", "meta", "link")
 
 
+def _is_hidden(node) -> bool:
+    """Comments and processing instructions are str nodes too, but not prose."""
+    return isinstance(node, PreformattedString) and not isinstance(node, CData)
+
+
 def _wrap_orphan_text(soup: BeautifulSoup) -> None:
     """Wrap bare text runs of a layout container into <p> blocks.
 
@@ -1096,7 +1102,7 @@ def _wrap_orphan_text(soup: BeautifulSoup) -> None:
             runs.append(run)
         for run in runs:
             if not "".join(c if isinstance(c, str) else c.get_text()
-                           for c in run).strip():
+                           for c in run if not _is_hidden(c)).strip():
                 continue
             p = soup.new_tag("p")
             run[0].insert_before(p)
@@ -1120,7 +1126,7 @@ def iter_blocks(soup: BeautifulSoup):
         if any(id(a) in covered for a in tag.parents):
             continue
         if tag.find(BLOCK_TAGS) and not any(
-                isinstance(c, str) and c.strip() for c in tag.contents):
+                isinstance(c, str) and not _is_hidden(c) and c.strip() for c in tag.contents):
             continue
         if tag.get_text(" ", strip=False).strip():
             covered.add(id(tag))
@@ -1173,7 +1179,7 @@ def protect_node(node, table: dict) -> str:
     verbatim; everything else keeps its text but loses the tag.
     """
     if isinstance(node, str):
-        return node
+        return "" if _is_hidden(node) else node
     name = node.name.lower()
     if name in ATOMIC_TAGS:
         idx = len(table)
@@ -1423,7 +1429,8 @@ def _split_tag_parts(tag, soup, max_chars: int, max_words: int) -> list:
 
     for child in list(tag.children):
         if isinstance(child, str):
-            add_text(child)
+            if not _is_hidden(child):
+                add_text(child)
             continue
         child_text = child.get_text(" ", strip=False)
         child_len = len(child_text)
