@@ -4181,6 +4181,11 @@ def qa_and_fix_chapter(book, doc, new_html, args, glossary_text, cast_text, cast
             args.provider, getattr(args, "openrouter_delay", 0.0),
             getattr(args, "deepseek_delay", 0.0),
             getattr(args, "opencode_delay", 0.0))
+        try:
+            json.loads(report)
+        except ValueError as e:
+            # Saving it would mark the chapter as reviewed with 0 errors forever.
+            raise ValueError(f"QA answer is not valid JSON: {report[:120]!r}") from e
         _atomic_write_text(qa_path_json, report + "\n")
         note = "QA written"
         if len(src_text) > QA_CHAR_CAP or len(dst_text) > QA_CHAR_CAP:

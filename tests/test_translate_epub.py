@@ -852,6 +852,21 @@ class TestQaLoop(unittest.TestCase):
                 te.translate = old
 
 
+class TestQaUnreadableReport(unittest.TestCase):
+    def test_cut_off_report_is_not_recorded_as_a_clean_review(self):
+        """Saved as .qa.json it would count as reviewed forever, with 0 errors."""
+        book = {"entries": {"c1.xhtml": b"<p>One.</p>"}, "spine": ["c1.xhtml"]}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(te, "translate", return_value='{"errors": [{"severity": "HI'):
+            args = _doc_args(cache_dir=tmp, no_cache=False, qa_chapter=True)
+            html, _note, err = te.qa_and_fix_chapter(book, "c1.xhtml", "<p>Mot.</p>", args,
+                                                     "", "", "", "")
+            self.assertEqual(html, "<p>Mot.</p>")
+            self.assertIn("JSON", err)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "c1.xhtml.qa.json")))
+            self.assertTrue(te._chapter_qa_blocked(tmp, "c1.xhtml"))
+
+
 class TestQaTerms(unittest.TestCase):
     def test_write_qa_terms_dedupes_and_is_append_only(self):
         with tempfile.TemporaryDirectory() as tmp:
