@@ -2408,6 +2408,23 @@ class TestLintAndAudit(unittest.TestCase):
                 self.assertIn(tag, joined)
 
 
+class TestFuriganaEvidence(unittest.TestCase):
+    def test_quote_without_readings_is_verified(self):
+        report = json.dumps({"errors": [{"severity": "HIGH", "type": "MISTRANSLATION",
+                                         "src": "漢字を読む。", "dst": "Đọc sai.", "detail": "x"}]})
+        html = "<p><ruby>漢字<rt>かんじ</rt></ruby>を読む。</p>"
+        book = {"entries": {"c.xhtml": html.encode()}}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(te, "qa_review_document", return_value=report), \
+                mock.patch.object(te, "translate", return_value='{"t": ["Đọc chữ Hán."]}'):
+            out, note, _err = te.qa_and_fix_chapter(
+                book, "c.xhtml", "<p>Đọc sai.</p>",
+                _doc_args(src="ja", cache_dir=tmp, no_cache=False, qa_chapter=True),
+                "", "", "", "")
+        self.assertIn("fixed 1 HIGH (1 block(s))", note)
+        self.assertEqual(out, "<p>Đọc chữ Hán.</p>")
+
+
 class TestTargetScripts(unittest.TestCase):
     def test_target_language_script_is_not_a_residue(self):
         for dst_lang, dst in (("ja", "こんにちは、世界。"), ("ko", "안녕하세요."), ("zh", "你好。")):

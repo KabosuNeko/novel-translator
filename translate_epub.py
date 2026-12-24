@@ -4163,6 +4163,8 @@ def qa_and_fix_chapter(book, doc, new_html, args, glossary_text, cast_text, cast
         if len(src_text) > QA_CHAR_CAP or len(dst_text) > QA_CHAR_CAP:
             note += f" ({QA_CHAR_CAP // 1000}K cap hit)"
         all_high = qa_high_errors(report)
+        if getattr(args, "src", "") in ("ja", "zh"):  # quotes leave the readings out
+            src_text += "\n" + strip_furigana(src_html).get_text("\n")
         verified_high = qa_high_errors(report, src_text, dst_text) if args.qa_fix else []
         unverified = len(all_high) - len(verified_high) if args.qa_fix else 0
         if unverified:
