@@ -62,6 +62,26 @@ class TestInlineProtect(unittest.TestCase):
         self.assertFalse(ok)
 
 
+class TestLiteralMarkup(unittest.TestCase):
+    """Text that only looks like markup is prose; hidden nodes are not."""
+    HTML = "<body><p>&lt;Level Up&gt; Rank <i>&lt;B&gt;</i> &amp; 3 &lt; 5<br/>x</p></body>"
+
+    def _echo(self, html):
+        sent = []
+        book = {"entries": {"c.xhtml": html.encode()}, "spine": ["c.xhtml"]}
+        old, te.translate = te.translate, _echo_translate(sent)
+        try:
+            out = te.translate_document(book, "c.xhtml", _doc_args(), "", "", "")
+        finally:
+            te.translate = old
+        return sent, out
+
+    def test_angle_bracket_text_is_sent_and_kept(self):
+        sent, out = self._echo(self.HTML)
+        self.assertEqual(sent, ["<Level Up> Rank [[i]]<B>[[/i]] & 3 < 5[[#0 br]]x"])
+        self.assertEqual(BeautifulSoup(out, "html.parser").p.get_text(),
+                         "[VI] <Level Up> Rank <B> & 3 < 5x")
+
 class TestParseChunkAnswer(unittest.TestCase):
     def test_input_echo_is_not_a_translation(self):
         """{"b": [...]} is the request shape; accepting it would write the

@@ -1301,6 +1301,12 @@ def _mask_source_markers(text: str) -> str:
     return _SOURCE_MARKER_RE.sub(lambda m: "(" + m.group(1) + ":", text)
 
 
+# "<Level Up>" or "<B> rank" in a novel is prose: only a "<" that opens or closes
+# a real lowercase tag may reach the HTML parser, which would drop the rest.
+_LITERAL_LT_RE = re.compile(r"<(?!/?(?:%s)(?:\s[^<>]*=[^<>]*)?\s*/?>)" % "|".join(
+    INLINE_TAGS + ATOMIC_TAGS + BLOCK_TAGS + _CONTAINER_TAGS))
+
+
 def rewrite_block(block, translated: str, table: dict) -> None:
     """Replace a block's children with its translation.
 
@@ -1318,7 +1324,7 @@ def rewrite_block(block, translated: str, table: dict) -> None:
         # Broken token balance: keep the text, drop the formatting.
         html = re.sub(r"\[\[/?[a-z]+[^\]]*\]\]", "", translated).replace("[[", "").replace("]]", "")
     html = html.replace(_LIT_OPEN, "[[").replace(_LIT_CLOSE, "]]")
-    for child in sanitize_inner(html):
+    for child in sanitize_inner(_LITERAL_LT_RE.sub("&lt;", html)):
         block.append(child)
     _splice_placeholders(block, table)
     # The model dropped a placeholder: keep the image/line break at the end of
@@ -2324,7 +2330,7 @@ def _prepare_document(book, doc_name, args, glossary_text, cast_text, cast_hint,
         chunk_hint = _hint_for_chunk(cast_hint, chunk_src_text) if cast_hint else ""
         for b in chunk:
             table = {}
-            text, _ok = protect_inline("".join(str(c) for c in b.contents), table)
+            text, _ok = protect_inline(b.decode_contents(), table)
             # The context tail is re-injected into the prompt, so it must not
             # carry sentinel/placeholder brackets: a stray ']' would cut the
             # marker-strip regex short and leak the tail into the translation.
@@ -4012,7 +4018,7 @@ def _fix_chapter_blocks(book, doc, new_html, args, glossary_text, cast_text,
         return None, {"mapped": False, "reason": "fix selection exceeds chunk limit"}
     sources, tables, src_tokens, dst_tables = [], [], [], []
     for idx in selected:
-        src_inner = "".join(str(c) for c in src_blocks[idx].contents)
+        src_inner = src_blocks[idx].decode_contents()
         if _SOURCE_MARKER_RE.search(src_inner):
             # marker masking uses extra placeholder ids; let the whole-chapter
             # path handle this rare case so tables stay aligned.
@@ -4020,8 +4026,7 @@ def _fix_chapter_blocks(book, doc, new_html, args, glossary_text, cast_text,
         table = {}
         token_text, _ok = protect_inline(src_inner, table)
         dst_table = {}
-        dst_token_text, _dok = protect_inline(
-            "".join(str(c) for c in dst_blocks[idx].contents), dst_table)
+        dst_token_text, _dok = protect_inline(dst_blocks[idx].decode_contents(), dst_table)
         if _placeholder_ids(token_text) != _placeholder_ids(dst_token_text):
             return None, {"mapped": False, "reason": "placeholder layout differs"}
         sources.append(token_text)
@@ -4327,8 +4332,7 @@ def polish_chapter(book, doc, new_html, args, glossary_text, cast_text,
             sources, tables, token_texts, old_plains, src_plains = [], [], [], [], []
             for idx in group:
                 dst_table = {}
-                dst_token, _ = protect_inline(
-                    "".join(str(c) for c in dst_blocks[idx].contents), dst_table)
+                dst_token, _ = protect_inline(dst_blocks[idx].decode_contents(), dst_table)
                 sources.append(dst_token)
                 tables.append(dst_table)
                 token_texts.append(dst_token)
@@ -4982,7 +4986,7 @@ def run_self_test() -> int:
     soup2 = BeautifulSoup("<p>weird [[b> and ]] <i>x</i><br/></p>", "html.parser")
     block2 = soup2.find("p")
     table2 = {}
-    text2, ok3 = protect_inline("".join(str(c) for c in block2.contents), table2)
+    text2, ok3 = protect_inline(block2.decode_contents(), table2)
     rewrite_block(block2, text2, table2)
     check("source brackets escaped, tags kept",
           not ok3 and "[[b> and ]]" in block2.get_text(" ", strip=True)
