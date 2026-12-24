@@ -2369,6 +2369,22 @@ class TestLintAndAudit(unittest.TestCase):
                 self.assertIn(tag, joined)
 
 
+class TestLintFurigana(unittest.TestCase):
+    def test_readings_do_not_split_source_terms(self):
+        src = "<p><ruby>約束<rt>やくそく</rt></ruby>を守る。</p>"
+        kinds = [f["type"] for f in te.lint_chapter(
+            src, "<p>Giữ kín.</p>", "ja", "vi", glossary_text="約束を守る\tgiữ lời hứa",
+            anchors_text="約束を守る\tgiữ lời hứa")]
+        self.assertEqual(kinds, ["GLOSSARY", "ANCHOR"])
+
+    def test_per_kanji_ruby_name_still_gets_its_glossary_entry(self):
+        html = "<p><ruby>佐<rt>さ</rt></ruby><ruby>藤<rt>とう</rt></ruby>は来た。</p>"
+        book = {"entries": {"c.xhtml": html.encode()}}
+        _soup, jobs, *_ = te._prepare_document(book, "c.xhtml", _doc_args(src="ja"),
+                                               "佐藤\tSatou", "", "", "")
+        self.assertIn("Satou", jobs[0][3])
+
+
 class TestQaBlockFix(unittest.TestCase):
     def test_block_fix_only_sends_and_changes_affected_block(self):
         src = ("<html><body><p>First line.</p><p>Wrong second.</p>"

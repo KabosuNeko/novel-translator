@@ -1161,6 +1161,9 @@ def strip_furigana(html_or_soup):
         tag.decompose()
     for tag in soup.find_all("ruby"):
         tag.unwrap()
+    # Per-kanji ruby leaves "佐" and "藤" as separate strings; get_text(" ") would
+    # read "佐 藤" and no glossary/anchor term would match.
+    soup.smooth()
     return soup
 
 
@@ -2636,10 +2639,8 @@ def lint_chapter(src_html: str, dst_html: str, src_lang: str = "", dst_lang: str
     type, detail, src, dst) so the fix round can consume them, plus
     origin='lint'. Structural failures are HIGH; style/AI-ism hints are LOW.
     """
-    src_soup = BeautifulSoup(src_html or "", "html.parser")
-    dst_soup = BeautifulSoup(dst_html or "", "html.parser")
-    src_blocks = list(iter_blocks(src_soup))
-    dst_blocks = list(iter_blocks(dst_soup))
+    src_soup, src_blocks = _parse_chapter_blocks(src_html, src_lang)
+    dst_soup, dst_blocks = _parse_chapter_blocks(dst_html, src_lang)
     src_texts = [" ".join(b.get_text(" ", strip=False).split()) for b in src_blocks]
     dst_texts = [" ".join(b.get_text(" ", strip=False).split()) for b in dst_blocks]
     src_all = " ".join(t for t in src_texts if t)
