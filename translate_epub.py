@@ -1127,6 +1127,11 @@ def iter_blocks(soup: BeautifulSoup):
             continue
         if tag.find(BLOCK_TAGS) and not any(
                 isinstance(c, str) and not _is_hidden(c) and c.strip() for c in tag.contents):
+            # Its label may sit in an inline tag (nested TOC: li > a + ol); yield
+            # that tag alone so the nested list keeps its structure.
+            for child in tag.find_all(INLINE_TAGS, recursive=False):
+                if child.get_text().strip() and not child.find(BLOCK_TAGS + ("div",)):
+                    yield child
             continue
         if tag.get_text(" ", strip=False).strip():
             covered.add(id(tag))

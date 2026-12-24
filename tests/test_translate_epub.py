@@ -555,6 +555,14 @@ class TestNestedBlockDedup(unittest.TestCase):
             block.append("translated")
         self.assertEqual(len(soup.find("blockquote").find_all("p")), 2)
 
+    def test_inline_label_beside_nested_blocks_is_yielded(self):
+        soup = BeautifulSoup(
+            '<ol><li><a href="p1">Part 1</a><ol><li><a href="c1">Ch 1</a></li></ol></li>'
+            "<li><b>Note</b><p>desc</p></li><li><a href='i'><img src='i'/></a><p>x</p></li></ol>",
+            "html.parser")
+        self.assertEqual([b.get_text() for b in te.iter_blocks(soup)],
+                         ["Part 1", "Ch 1", "Note", "desc", "x"])
+
 
 class TestInlineNesting(unittest.TestCase):
     def test_ruby_nesting_roundtrip(self):
