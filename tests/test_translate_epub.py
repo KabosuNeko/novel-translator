@@ -1095,7 +1095,8 @@ class TestBatchBookFlow(unittest.TestCase):
     def test_cached_chapter_still_gets_qa(self):
         calls = []
 
-        def fake_qa(book, doc, html, args, glossary, cast_text, cast_hint, instructions):
+        def fake_qa(book, doc, html, args, glossary, cast_text, cast_hint, instructions,
+                    memory_text=""):
             calls.append(doc)
             return html, "QA written", None
 

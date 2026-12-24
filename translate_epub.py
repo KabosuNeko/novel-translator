@@ -4500,13 +4500,30 @@ def translate_book_batch(book, args, glossary_text, cast_always, cast_phases, ca
     requests = []
     plan = []
     cast_static = "\n".join(cast_always)
-    anchors_text = ""
-    if getattr(args, "anchors", None):
-        try:
-            anchors_text = _read_clean(args.anchors)
-        except OSError:
-            anchors_text = ""
+    anchors_text = _read_anchors(args)
+
+    def review(doc, html, cast_text, cast_hint, memory_text):
+        """QA, fix round and polish of one translated chapter (always sync)."""
+        html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
+                                             cast_text, cast_hint, instructions_text,
+                                             memory_text=memory_text)
+        if err:
+            print(f"  {doc}: QA failed ({err})", file=sys.stderr)
+        elif note:
+            print(f"  {doc}: {note}")
+        if getattr(args, "polish", False):
+            html, note, err = polish_chapter(
+                book, doc, html, args, glossary_text, cast_text,
+                instructions_text, memory_text=memory_text, anchors_text=anchors_text)
+            if err:
+                print(f"  {doc}: polish failed ({err})", file=sys.stderr)
+            elif note:
+                print(f"  {doc}: {note}")
+        changed[doc] = html.encode("utf-8")
+
     for i, doc in enumerate(book["spine"], 1):
+        cast_text, cast_hint = cast_for_chapter(cast_always, cast_phases, i, cast_povs)
+        memory_text = memory_for_chapter(memory, i, getattr(args, "dst", "")) if memory else ""
         cache_path = _doc_cache_path(args.cache_dir, doc)
         if args.cache_dir and not args.no_cache:
             html = _read_cache_html(cache_path)
@@ -4514,32 +4531,9 @@ def translate_book_batch(book, args, glossary_text, cast_always, cast_phases, ca
                 # A cached chapter still needs the per-chapter QA when it has no
                 # report yet; without this the batch path would never review a
                 # book that was translated before QA existed.
-                cast_text, cast_hint = cast_for_chapter(cast_always, cast_phases, i, cast_povs)
-                memory_text = memory_for_chapter(memory, i, getattr(args, "dst", "")) if memory else ""
-                if memory_text:
-                    html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
-                                                         cast_text, cast_hint, instructions_text,
-                                                         memory_text=memory_text)
-                else:
-                    html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
-                                                         cast_text, cast_hint, instructions_text)
-                if err:
-                    print(f"  {doc}: QA failed ({err})", file=sys.stderr)
-                elif note:
-                    print(f"  {doc}: {note}")
-                if getattr(args, "polish", False):
-                    html, pnote, perr = polish_chapter(
-                        book, doc, html, args, glossary_text, cast_text,
-                        instructions_text, memory_text=memory_text, anchors_text=anchors_text)
-                    if perr:
-                        print(f"  {doc}: polish failed ({perr})", file=sys.stderr)
-                    elif pnote:
-                        print(f"  {doc}: {pnote}")
-                changed[doc] = html.encode("utf-8")
+                review(doc, html, cast_text, cast_hint, memory_text)
                 continue
-        cast_text, cast_hint = cast_for_chapter(cast_always, cast_phases, i, cast_povs)
         dynamic_cast = cast_dynamic_for_chapter(cast_phases, cast_povs, i)
-        memory_text = memory_for_chapter(memory, i, getattr(args, "dst", "")) if memory else ""
         prepared = _prepare_document(
             book, doc, args, glossary_text, cast_static, cast_hint,
             instructions_text, memory_text=memory_text, anchors_text=anchors_text,
@@ -4613,26 +4607,7 @@ def translate_book_batch(book, args, glossary_text, cast_always, cast_phases, ca
             # Same as the sync path: the other chapters are already paid for.
             print(f"  {doc}: FAILED ({e})", file=sys.stderr)
             continue
-        if memory_text:
-            html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
-                                                 cast_text, cast_hint, instructions_text,
-                                                 memory_text=memory_text)
-        else:
-            html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
-                                                 cast_text, cast_hint, instructions_text)
-        if err:
-            print(f"  {doc}: QA failed ({err})", file=sys.stderr)
-        elif note:
-            print(f"  {doc}: {note}")
-        if getattr(args, "polish", False):
-            html, pnote, perr = polish_chapter(
-                book, doc, html, args, glossary_text, cast_text,
-                instructions_text, memory_text=memory_text, anchors_text=anchors_text)
-            if perr:
-                print(f"  {doc}: polish failed ({perr})", file=sys.stderr)
-            elif pnote:
-                print(f"  {doc}: {pnote}")
-        changed[doc] = html.encode("utf-8")
+        review(doc, html, cast_text, cast_hint, memory_text)
     if retried:
         print(f"  {retried} chunk(s) had no usable batch result; retried on the sync API")
     return changed
