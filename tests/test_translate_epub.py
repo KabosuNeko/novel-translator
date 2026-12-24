@@ -1752,6 +1752,10 @@ class TestPdf2EpubSplit(unittest.TestCase):
         self.assertEqual(chapters[1][1], ["Ch1 text"])
         self.assertEqual(chapters[2][1], ["Ch2 text"])
 
+    def test_out_of_order_bookmarks_do_not_repeat_pages(self):
+        chapters = self.p2e.split_by_toc([[1, "A", 4], [1, "B", 2]], ["1", "2", "3", "4"])
+        self.assertEqual(chapters, [("Mở đầu", ["1"]), ("B", ["2", "3"]), ("A", ["4"])])
+
     def test_no_bookmarks(self):
         self.assertEqual(self.p2e.split_by_toc([], ["a"]), [])
 

@@ -196,6 +196,7 @@ def split_by_toc(toc: list, pages: list) -> list:
     starts = [(name, max(0, page_no - 1)) for level, name, page_no in toc if level == 1]
     if not starts:
         return []
+    starts.sort(key=lambda s: s[1])
     chapters = []
     if any(pages[:starts[0][1]]):
         chapters.append(("Mở đầu", pages[:starts[0][1]]))
