@@ -4596,25 +4596,30 @@ def translate_book_batch(book, args, glossary_text, cast_always, cast_phases, ca
     retried = 0
     for plan_index, (doc, cache_path, soup, jobs, system, fallback_system,
                      cast_text, cast_hint, memory_text) in enumerate(plan):
-        for chunk_index, (chunk, sources, tables, chunk_ctx) in enumerate(jobs):
-            item = results.get(f"{plan_index}:{chunk_index}") or {}
-            response = item.get("response") or {}
-            content = None
-            if response.get("status_code") == 200:
-                choices = (response.get("body") or {}).get("choices") or [{}]
-                content = (choices[0].get("message") or {}).get("content")
-            translations = parse_chunk_answer(content, sources)
-            if translations is None:
-                retried += 1
-                translations = translate_chunk(
-                    args.model, system, fallback_system, sources, args.temperature,
-                    args.max_tokens, args.timeout, args.retries, "openrouter",
-                    getattr(args, "openrouter_delay", 0.0), 0.0,
-                    context=chunk_ctx)
-            translations = strip_copied_context(translations, chunk_ctx)
-            apply_translations(chunk, tables, translations)
-        html = finish_document(soup, args, system, fallback_system, cache_path,
-                               glossary_text=glossary_text)
+        try:
+            for chunk_index, (chunk, sources, tables, chunk_ctx) in enumerate(jobs):
+                item = results.get(f"{plan_index}:{chunk_index}") or {}
+                response = item.get("response") or {}
+                content = None
+                if response.get("status_code") == 200:
+                    choices = (response.get("body") or {}).get("choices") or [{}]
+                    content = (choices[0].get("message") or {}).get("content")
+                translations = parse_chunk_answer(content, sources)
+                if translations is None:
+                    retried += 1
+                    translations = translate_chunk(
+                        args.model, system, fallback_system, sources, args.temperature,
+                        args.max_tokens, args.timeout, args.retries, "openrouter",
+                        getattr(args, "openrouter_delay", 0.0), 0.0,
+                        context=chunk_ctx)
+                translations = strip_copied_context(translations, chunk_ctx)
+                apply_translations(chunk, tables, translations)
+            html = finish_document(soup, args, system, fallback_system, cache_path,
+                                   glossary_text=glossary_text)
+        except Exception as e:
+            # Same as the sync path: the other chapters are already paid for.
+            print(f"  {doc}: FAILED ({e})", file=sys.stderr)
+            continue
         if memory_text:
             html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
                                                  cast_text, cast_hint, instructions_text,

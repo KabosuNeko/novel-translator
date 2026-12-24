@@ -1123,6 +1123,12 @@ class TestBatchBookFlow(unittest.TestCase):
         self.assertIn("[BATCH] Two.", changed["OEBPS/c2.xhtml"].decode())
         self.assertTrue(sent)
 
+    def test_one_failed_chapter_does_not_lose_the_rest(self):
+        with mock.patch(f"{__name__}._echo_translate",
+                        lambda _sent: mock.Mock(side_effect=te.BackendRequest("502"))):
+            changed, *_ = self._run(fail_first=True)
+        self.assertEqual(list(changed), ["OEBPS/c2.xhtml"])
+
     def test_pinned_submit_falls_back_to_unpinned(self):
         """Not every host serves a :batch endpoint, so a pinned submit may 404;
         the run must retry without the pin instead of dying."""
