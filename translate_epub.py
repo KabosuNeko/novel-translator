@@ -4402,6 +4402,8 @@ def _batch_call(method: str, url: str, payload: dict | None = None, timeout: int
                 err_msg = ""
             last_err = BackendRequest(f"OpenRouter batch HTTP {e.code}: {err_msg or body[:300]}")
             if e.code == 429:
+                if method == "POST":
+                    _api_key("OPENROUTER", OPENROUTER_KEYS)  # advance to the next key
                 time.sleep(5 * (attempt + 1))
                 continue
             if e.code >= 500 and method == "GET":
@@ -4409,7 +4411,7 @@ def _batch_call(method: str, url: str, payload: dict | None = None, timeout: int
             raise last_err from e
         except OSError as e:
             raise ServerError(str(e)) from e
-    raise last_err if last_err is not None else BackendRequest("OpenRouter batch: all attempts failed")
+    raise ServerError(str(last_err)) if method == "GET" else last_err
 
 
 def batch_model_hint(model: str, err) -> None:

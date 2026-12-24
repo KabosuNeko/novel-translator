@@ -1091,6 +1091,19 @@ class TestBatchApi(unittest.TestCase):
                 mock.patch.object(te.time, "sleep"):
             self.assertEqual(te.batch_wait("b", poll=1, timeout=60)["status"], "completed")
 
+    def test_rate_limit_rotates_the_submit_key_but_not_the_poll_key(self):
+        def limited(*_a, **_k):
+            raise te.urllib.error.HTTPError("u", 429, "slow", {}, io.BytesIO(b"{}"))
+        for method, keys, error in (("POST", ["k1", "k2", "k1"], te.BackendRequest),
+                                    ("GET", ["k1"] * 3, te.ServerError)):
+            with mock.patch.object(te.urllib.request, "urlopen", side_effect=limited) as opened, \
+                    mock.patch.object(te, "OPENROUTER_KEYS", ["k1", "k2"]), \
+                    mock.patch.dict(te._KEY_IDX, OPENROUTER=0), \
+                    mock.patch.object(te.time, "sleep"), self.assertRaises(error):
+                te._batch_call(method, "https://example.invalid", {})
+            self.assertEqual([c.args[0].get_header("Authorization") for c in opened.call_args_list],
+                             ["Bearer " + k for k in keys])
+
     def test_wait_gives_up_after_timeout(self):
         old_call, old_sleep = te._batch_call, te.time.sleep
         te._batch_call, te.time.sleep = lambda *a, **k: {"status": "in_progress"}, lambda _s: None
