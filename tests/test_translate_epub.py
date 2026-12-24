@@ -607,6 +607,13 @@ class TestOpaquePlaceholders(unittest.TestCase):
         self.assertIsNotNone(italic)
         self.assertEqual(len(italic.find_all("img")), 1)
 
+    def test_placeholder_keeps_its_place_before_inline_siblings(self):
+        inner = 'A<br/>B <i>c</i> D<img src="i.png"/><b>e</b>'
+        for translated in ("A[[#0 br]]B [[i]]c[[/i]] D[[#1 img]][[b]]e[[/b]]",
+                           "[[b]]x[[#0 br]]y [[i]]z[[/i]] w[[/b]] [[#1 img]]"):
+            _text, block = self._rewrite(inner, translated)
+            self.assertEqual(te.protect_inline(block.decode_contents())[0], translated)
+
     def test_svg_keeps_its_geometry(self):
         _text, block = self._rewrite('<svg viewBox="0 0 10 10"><circle r="4"/></svg>',
                                      "[[#0 svg]]")

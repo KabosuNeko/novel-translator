@@ -1271,15 +1271,14 @@ def _splice_placeholders(node, table: dict) -> None:
         if isinstance(child, str):
             if "\ue000" not in child:
                 continue
-            parts = _PLACE_HOLD.split(child)
-            child.extract()
-            for i, part in enumerate(parts):
+            for i, part in enumerate(_PLACE_HOLD.split(child)):
                 if i % 2:
                     orig = table.get(int(part))
                     if orig is not None:
-                        node.append(_copy_table_node(orig))
+                        child.insert_before(_copy_table_node(orig))
                 elif part:
-                    node.append(NavigableString(part))
+                    child.insert_before(NavigableString(part))
+            child.extract()
         else:
             _splice_placeholders(child, table)
 
