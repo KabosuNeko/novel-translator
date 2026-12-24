@@ -132,6 +132,8 @@ class TestParseChunkAnswer(unittest.TestCase):
     def test_alternate_output_shapes_still_work(self):
         self.assertEqual(te.parse_chunk_answer('{"t": ["x"]}', ["a"]), ["x"])
         self.assertEqual(te.parse_chunk_answer('{"translations": ["y"]}', ["a"]), ["y"])
+        self.assertEqual(te.parse_chunk_answer(
+            '{"t": [{"id": 1, "text": "z"}, {"id": 0, "translation": "y"}]}', ["a", "b"]), ["y", "z"])
 
 
 class TestChunking(unittest.TestCase):
@@ -500,8 +502,8 @@ class TestStripPublisher(unittest.TestCase):
         }
         te.strip_publisher(book, changed, ("copyright", "logo"))
         doc = changed["OEBPS/chap1.xhtml"].decode("utf-8")
-        self.assertNotIn("src='images/logo.png'", doc)
-        self.assertNotIn("href='copyright.xhtml'", doc)
+        self.assertNotIn("images/logo.png", doc)
+        self.assertNotIn("copyright.xhtml", doc)
         self.assertIn('srcset="images/hero.jpg 1x"', doc)
         self.assertIn("copyright", doc)
         css = book["entries"]["OEBPS/style.css"].decode("utf-8")
@@ -1318,7 +1320,8 @@ class TestListModels(unittest.TestCase):
 
     def test_cheapest_sorts_on_output_price(self):
         out = self._run(sort="cheap")
-        self.assertTrue(out.strip().splitlines()[1].startswith("b/mid"))
+        self.assertEqual([ln.split()[0] for ln in out.strip().splitlines()[1:]],
+                         ["b/mid:batch", "b/mid", "a/newest"])
 
     def test_pattern_filter_and_no_match(self):
         self.assertNotIn("a/newest", self._run(pattern="b/"))
@@ -1467,14 +1470,15 @@ class TestQaReview(unittest.TestCase):
                            json_mode=False, provider="openrouter",
                            openrouter_delay=0.0, **kwargs):
             calls.append((system, user, temperature, max_tokens))
+            self.assertEqual((provider, kwargs["opencode_delay"]), ("opencode-go", 2.0))
             return "KHÔNG CÓ LỖI"
 
         old = te.translate
         te.translate = fake_translate
         try:
             report = te.qa_review_document("src text", "dst text", "gl", "cast",
-                                           "ins", "m", 12000, 60, 4096,
-                                           "openrouter")
+                                           "ins", "m", 12000, 60,
+                                           "opencode-go", opencode_delay=2.0)
             self.assertEqual(report, "KHÔNG CÓ LỖI")
             sys_p, user, temp, max_tokens = calls[0]
             self.assertIn("QA/QC", sys_p)
@@ -1487,20 +1491,20 @@ class TestQaReview(unittest.TestCase):
             te.translate = old
 
     def test_qa_caps_long_chapters(self):
-        long_src = "x" * 60000
+        calls = []
 
         def fake_translate(model, system, user, temperature, max_tokens, timeout,
                            json_mode=False, provider="openrouter",
                            openrouter_delay=0.0, **kwargs):
-            self.assertLessEqual(len(user), 50000 * 2 + 2000)
-            self.assertIn("truncated", user)
+            calls.append((user.count("x"), user.count("y"), user.count("...(truncated)")))
             return "KHÔNG CÓ LỖI"
 
         old = te.translate
         te.translate = fake_translate
         try:
-            te.qa_review_document(long_src, "short dst", "", "", "", "m",
-                                  12000, 60, 4096, "openrouter")
+            te.qa_review_document("x" * 60000, "y" * 60000, "", "", "", "m",
+                                  12000, 60, "openrouter")
+            self.assertEqual(calls, [(50000, 50000, 2)])
         finally:
             te.translate = old
 
@@ -1527,7 +1531,7 @@ class TestImgAltTranslation(unittest.TestCase):
         old = te.translate
         te.translate = fake_translate
         try:
-            n = te.translate_img_attrs(soup, "m", "s", "fs", 0.38, 1000, 60, 1, 4096, "openrouter")
+            n = te.translate_img_attrs(soup, "m", "s", "fs", 0.38, 1000, 60, 1, "openrouter")
             self.assertEqual(n, 2)
             img = soup.find("img")
             self.assertEqual(img["alt"], "Một hiệp sĩ dũng cảm")
@@ -1549,7 +1553,7 @@ class TestCompactJsonSchema(unittest.TestCase):
         old = te.translate
         te.translate = fake_translate
         try:
-            out = te.translate_chunk("m", "s", "fs", ["Hello", "World"], 0.38, 1000, 60, 1, 4096, "openrouter")
+            out = te.translate_chunk("m", "s", "fs", ["Hello", "World"], 0.38, 1000, 60, 1, "openrouter")
             self.assertEqual(out, ["Xin chào", "Thế giới"])
         finally:
             te.translate = old
@@ -1614,9 +1618,6 @@ class TestEvalModelScore(unittest.TestCase):
         result = eval_model.score(["Mira ran."], None, te.parse_glossary("Mira\tMira"), "en")
         self.assertEqual(result, {"json": [0, 1], "tokens": [0, 1], "glossary": [0, 1], "script": [0, 1]})
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 class TestAuditFixes(unittest.TestCase):
     def test_blank_answer_for_real_source_is_rejected(self):
@@ -2019,9 +2020,8 @@ class TestMemory(unittest.TestCase):
         ]})
         summary, notes = te.parse_memory_response(resp, source)
         self.assertEqual(summary, "Tóm tắt")
-        self.assertEqual({n["kind"] for n in notes}, {"term", "address"})
-        addr = next(n for n in notes if n["kind"] == "address")
-        self.assertEqual(addr["subject"], "Alice → Bob")
+        self.assertEqual([(n["kind"], n["subject"]) for n in notes],
+                         [("term", "Hero"), ("address", "Alice → Bob")])
         self.assertTrue(all(n["origin"] == "machine_generated" for n in notes))
         self.assertEqual(te.parse_memory_response("bad json", source), (None, []))
 
