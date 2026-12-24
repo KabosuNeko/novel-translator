@@ -904,11 +904,13 @@ def strip_publisher(book: dict, changed: dict, keywords: tuple = DEFAULT_STRIP_K
         try:
             nroot = ET.fromstring(book["entries"][name])
             base_dir = os.path.dirname(name)
-            for parent in list(nroot.iter()):
+            # Innermost first, so chapters nested under a stripped page move up.
+            for parent in reversed(list(nroot.iter())):
                 for point in parent.findall(f"{{{NCX_NS}}}navPoint"):
                     content = point.find(f"{{{NCX_NS}}}content")
                     if content is not None and resolve_href(base_dir, content.get("src") or "") in target_set:
-                        parent.remove(point)
+                        at = list(parent).index(point)
+                        parent[at:at + 1] = point.findall(f"{{{NCX_NS}}}navPoint")
             book["entries"][name] = ET.tostring(nroot, encoding="utf-8", xml_declaration=True)
         except Exception:
             pass
@@ -960,7 +962,11 @@ def strip_publisher(book: dict, changed: dict, keywords: tuple = DEFAULT_STRIP_K
                 if not href or resolve_href(doc_dir, href) not in target_set:
                     continue
                 if nav is not None and a.find_parent("nav") is nav:
-                    (a.find_parent("li") or a).decompose()
+                    li = a.find_parent("li") or a
+                    if li.find("ol"):  # EPUB3 heading without a link
+                        a.name, a.attrs = "span", {}
+                    else:
+                        li.decompose()
                 else:
                     a.unwrap()
                 modified = True

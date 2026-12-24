@@ -972,6 +972,21 @@ class TestStripPublisherNav(unittest.TestCase):
         self.assertNotIn("copyright.xhtml", ncx)
         self.assertIn("c1.xhtml", ncx)
 
+    def test_chapters_nested_under_a_stripped_page_stay_in_the_menu(self):
+        book = self._book("<html><body><nav epub:type='toc'><ol><li><a href='copyright.xhtml'>V1</a>"
+                          "<ol><li><a href='c1.xhtml'>1</a></li></ol></li></ol></nav></body></html>")
+        book["entries"]["OEBPS/toc.ncx"] = (
+            f'<ncx xmlns="{te.NCX_NS}"><navMap><navPoint><content src="copyright.xhtml"/>'
+            '<navPoint><content src="c1.xhtml"/></navPoint><navPoint><content src="c2.xhtml"/>'
+            "</navPoint></navPoint></navMap></ncx>").encode()
+        te.strip_publisher(book, {}, ("copyright",))
+        for name in ("OEBPS/toc.ncx", "OEBPS/nav.xhtml"):
+            self.assertNotIn("copyright.xhtml", book["entries"][name].decode())
+            self.assertIn("c1.xhtml", book["entries"][name].decode())
+        ncx = book["entries"]["OEBPS/toc.ncx"].decode()
+        self.assertLess(ncx.index("c1.xhtml"), ncx.index("c2.xhtml"))
+        self.assertIn("<span>V1</span><ol>", book["entries"]["OEBPS/nav.xhtml"].decode())
+
 
 class TestBlockTagCoverage(unittest.TestCase):
     def test_table_and_details_text_is_translated(self):
