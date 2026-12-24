@@ -2539,16 +2539,16 @@ QA_TERMS_FILE = "qa_terms.txt"
 _TERM_FINDING_TYPES = ("UNTRANSLATED", "GLOSSARY", "LEAK", "PRONOUN")
 
 
-def _qa_items(report: str) -> list:
+def _qa_items(report: str) -> list | None:
     """Findings of a QA report: {"errors": [...]} (json_object mode forces an
-    object) or a bare array from older reports; [] on anything else."""
+    object) or a bare array from older reports; None on anything else."""
     try:
         items = json.loads(report)
     except Exception:
-        return []
+        return None
     if isinstance(items, dict):
         items = items.get("errors")
-    return items if isinstance(items, list) else []
+    return items if isinstance(items, list) else None
 
 
 def _norm_evidence(text) -> str:
@@ -2866,7 +2866,7 @@ def qa_high_errors(report: str, src_text: str | None = None,
     cite evidence that actually occurs in the chapter; fabricated quotes cannot
     trigger a paid fix round.
     """
-    items = [it for it in _qa_items(report)
+    items = [it for it in _qa_items(report) or []
              if isinstance(it, dict) and str(it.get("severity", "")).upper() == "HIGH"]
     if src_text is None and dst_text is None:
         return items
@@ -2902,7 +2902,7 @@ def write_qa_terms(cache_dir: str, doc: str, report: str) -> int:
     text, wrong terms). Deduplicated; the file is a review aid for a human, not
     a ready-to-use glossary. Returns the number of new lines written."""
     rows = []
-    for it in _qa_items(report):
+    for it in _qa_items(report) or []:
         if not isinstance(it, dict):
             continue
         if str(it.get("type", "")).upper() not in _TERM_FINDING_TYPES:
@@ -4156,11 +4156,9 @@ def qa_and_fix_chapter(book, doc, new_html, args, glossary_text, cast_text, cast
             args.provider, getattr(args, "openrouter_delay", 0.0),
             getattr(args, "deepseek_delay", 0.0),
             getattr(args, "opencode_delay", 0.0))
-        try:
-            json.loads(report)
-        except ValueError as e:
+        if _qa_items(report) is None:
             # Saving it would mark the chapter as reviewed with 0 errors forever.
-            raise ValueError(f"QA answer is not valid JSON: {report[:120]!r}") from e
+            raise ValueError(f"QA answer has no error list: {report[:120]!r}")
         _atomic_write_text(qa_path_json, report + "\n")
         note = "QA written"
         if len(src_text) > QA_CHAR_CAP or len(dst_text) > QA_CHAR_CAP:

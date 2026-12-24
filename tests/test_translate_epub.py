@@ -891,15 +891,17 @@ class TestQaUnreadableReport(unittest.TestCase):
     def test_cut_off_report_is_not_recorded_as_a_clean_review(self):
         """Saved as .qa.json it would count as reviewed forever, with 0 errors."""
         book = {"entries": {"c1.xhtml": b"<p>One.</p>"}, "spine": ["c1.xhtml"]}
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(te, "translate", return_value='{"errors": [{"severity": "HI'):
-            args = _doc_args(cache_dir=tmp, no_cache=False, qa_chapter=True)
-            html, _note, err = te.qa_and_fix_chapter(book, "c1.xhtml", "<p>Mot.</p>", args,
-                                                     "", "", "", "")
-            self.assertEqual(html, "<p>Mot.</p>")
-            self.assertIn("JSON", err)
-            self.assertFalse(os.path.exists(os.path.join(tmp, "c1.xhtml.qa.json")))
-            self.assertTrue(te._chapter_qa_blocked(tmp, "c1.xhtml"))
+        for answer, readable in (('{"errors": [{"severity": "HI', False), ("{}", False),
+                                 ("null", False), ('{"errors": []}', True), ("[]", True)):
+            with self.subTest(answer), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(te, "translate", return_value=answer):
+                args = _doc_args(cache_dir=tmp, no_cache=False, qa_chapter=True)
+                html, _note, err = te.qa_and_fix_chapter(book, "c1.xhtml", "<p>Mot.</p>", args,
+                                                         "", "", "", "")
+                self.assertEqual(html, "<p>Mot.</p>")
+                self.assertEqual(err is None, readable)
+                self.assertEqual(os.path.exists(os.path.join(tmp, "c1.xhtml.qa.json")), readable)
+                self.assertEqual(te._chapter_qa_blocked(tmp, "c1.xhtml"), not readable)
 
 
 class TestFixCandidateGuard(unittest.TestCase):
