@@ -1611,6 +1611,7 @@ def _chat_with_retry(label, url, keys, get_key, rotate_key, make_payload, make_h
     last_err = None
     nkeys = max(1, len(keys))
     for _ in range(3):
+        out_of_quota = 0
         for _ in range(nkeys):
             if delay:
                 time.sleep(delay)
@@ -1634,7 +1635,9 @@ def _chat_with_retry(label, url, keys, get_key, rotate_key, make_payload, make_h
                     last_err = BackendRequest(f"{label} rate limit (429): {err_msg[:200]}")
                     low = err_msg.lower()
                     if quota_markers and any(m in low for m in quota_markers):
-                        raise BackendRequest(last_err.args[0] + quota_note)
+                        last_err = BackendRequest(last_err.args[0] + quota_note)
+                        out_of_quota += 1
+                        continue
                     retry_header = e.headers.get("Retry-After") if getattr(e, "headers", None) else None
                     retry_sec = retry_default
                     if retry_header:
@@ -1652,6 +1655,8 @@ def _chat_with_retry(label, url, keys, get_key, rotate_key, make_payload, make_h
                 raise RuntimeError(f"{label} HTTP {e.code}: {err_msg or body[:300]}") from e
             except OSError as e:  # URLError, plus read timeouts/resets urlopen leaves raw
                 raise ServerError(str(e)) from e
+        if out_of_quota == nkeys:
+            break
         time.sleep(outer_wait)
     raise last_err if last_err is not None else BackendRequest(f"{label}: all keys failed")
 

@@ -3085,6 +3085,25 @@ class TestRetryHelper(unittest.TestCase):
             self._call(urlopen)
         self.assertIn("(quota)", str(cm.exception))
 
+    def test_quota_on_one_key_moves_on_to_the_next(self):
+        used = []
+        pool = iter(["k1", "k2", "k1", "k2"])
+
+        def urlopen(req, timeout=0):
+            used.append(req.get_header("Authorization"))
+            if used[-1] == "Bearer k1":
+                raise self._http_error(429, "daily quota exceeded")
+            return self._Resp({"choices": [{"message": {"content": "ok"}}]})
+
+        with mock.patch.object(te.urllib.request, "urlopen", urlopen), \
+                mock.patch.object(te.time, "sleep"):
+            self.assertEqual(te._chat_with_retry(
+                "Test", "https://example.invalid/chat", ["k1", "k2"],
+                lambda: next(pool), lambda: None, lambda: {"model": "m"},
+                lambda key: {"Authorization": "Bearer " + key}, 5,
+                quota_markers=("quota",)), "ok")
+        self.assertEqual(used, ["Bearer k1", "Bearer k2"])
+
     def test_5xx_backend_error_and_urlerror(self):
         def urlopen(req, timeout=0):
             raise self._http_error(503, "down")
