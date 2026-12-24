@@ -20,6 +20,7 @@ Phụ thuộc (cài 1 lần):
 """
 
 import argparse
+import collections
 import html
 import os
 import re
@@ -164,23 +165,25 @@ def extract_pages(pdf_path: str) -> list:
 def strip_repeated_lines(pages: list) -> list:
     """Loại bỏ dòng lặp lại (đầu trang / chân trang) xuất hiện ở hầu hết các trang.
 
-    Dòng nội dung thật hiếm khi lặp lại nguyên văn trên nhiều trang,
-    còn tiêu đề chạy ("Tluc <tên sách> <số trang>") thì lặp ở mọi trang.
+    Chỉ xét 2 dòng đầu và 2 dòng cuối mỗi trang: chương ngắn có ngưỡng 2 trang,
+    nên câu thoại ngắn hay "* * *" giữa trang rất dễ trùng và bị xóa nhầm.
     """
-    counts: dict = {}
-    for text in pages:
-        for line in set(text.splitlines()):
-            if not line.strip():
-                continue
-            counts[line] = counts.get(line, 0) + 1
+    def edge_rows(lines: list) -> set:
+        rows = [i for i, ln in enumerate(lines) if ln.strip()]
+        return set(rows[:2] + rows[-2:])
+
+    split = [text.splitlines() for text in pages]
+    edges = [edge_rows(lines) for lines in split]
+    counts = collections.Counter(
+        ln for lines, rows in zip(split, edges) for ln in {lines[i] for i in rows})
     threshold = max(2, int(len(pages) * 0.3))
     repeated = {line for line, n in counts.items() if n >= threshold}
     if not repeated:
         return pages
     # Giữ nguyên số phần tử (trang chỉ có header thành "") để bookmark không lệch.
     return [
-        "\n".join(ln for ln in text.splitlines() if ln not in repeated)
-        for text in pages
+        "\n".join(ln for i, ln in enumerate(lines) if i not in rows or ln not in repeated)
+        for lines, rows in zip(split, edges)
     ]
 
 

@@ -1735,6 +1735,12 @@ class TestPdf2EpubSplit(unittest.TestCase):
         out = self.p2e.strip_repeated_lines(pages)
         self.assertTrue(all("FOOTER" not in page for page in out))
 
+    def test_repeated_story_line_inside_pages_is_kept(self):
+        """In a 3-page chapter a short reply seen on two pages is not a header."""
+        page = "Series 1\nA{0}\nB{0}\n- Vâng.\nC{0}\nD{0}\n[site]"
+        out = self.p2e.strip_repeated_lines([page.format(i) for i in range(3)])
+        self.assertEqual(out[0], "A0\nB0\n- Vâng.\nC0\nD0")
+
     def test_html_body_escapes_text(self):
         self.assertEqual(self.p2e.html_body("A < B & C"), "<p>A &lt; B &amp; C</p>")
 
