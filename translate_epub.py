@@ -2051,7 +2051,7 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
                              opencode_delay=opencode_delay)
             items = parse_chunk_answer(resp, sources)
             if items is not None:
-                return items
+                return strip_copied_context(items, context)
             last_err = ValueError(f"bad JSON shape: {resp[:120]!r}")
         except Exception as e:
             last_err = e
@@ -2449,7 +2449,6 @@ def translate_document(book, doc_name, args, glossary_text, cast_text, cast_hint
             context=ctx,
             opencode_delay=getattr(args, "opencode_delay", 0.0),
         )
-        translations = strip_copied_context(translations, ctx)
         apply_translations(chunk, tables, translations)
         prev_translated_tail = _plain_tail_from_translations(translations)
     return finish_document(soup, args, system, fallback_system, cache_path,
@@ -4551,14 +4550,15 @@ def translate_book_batch(book, args, glossary_text, cast_always, cast_phases, ca
                     choices = (response.get("body") or {}).get("choices") or [{}]
                     content = (choices[0].get("message") or {}).get("content")
                 translations = parse_chunk_answer(content, sources)
-                if translations is None:
+                if translations is not None:
+                    translations = strip_copied_context(translations, chunk_ctx)
+                else:
                     retried += 1
                     translations = translate_chunk(
                         args.model, system, fallback_system, sources, args.temperature,
                         args.max_tokens, args.timeout, args.retries, "openrouter",
                         getattr(args, "openrouter_delay", 0.0), 0.0,
                         context=chunk_ctx)
-                translations = strip_copied_context(translations, chunk_ctx)
                 apply_translations(chunk, tables, translations)
             html = finish_document(soup, args, system, fallback_system, cache_path,
                                    glossary_text=glossary_text)

@@ -91,6 +91,16 @@ class TestLiteralMarkup(unittest.TestCase):
         self.assertNotIn("secret", out)
         self.assertEqual(len(soup.find_all("p")), 3)
 
+class TestCopiedContext(unittest.TestCase):
+    def test_every_json_answer_drops_a_copied_note(self):
+        """Image captions, QA fixes and polish also send ctx, not only chapters."""
+        note = "GLOSSARY FOR THIS CHUNK (apply to names/terms present here):"
+        answer = json.dumps({"t": [note + " Hiệp sĩ dũng cảm"]})
+        with mock.patch.object(te, "translate", return_value=answer):
+            self.assertEqual(te.translate_chunk("m", "s", "f", ["A brave knight"], 0, 10, 1, 0,
+                                                context=note), ["Hiệp sĩ dũng cảm"])
+
+
 class TestParseChunkAnswer(unittest.TestCase):
     def test_input_echo_is_not_a_translation(self):
         """{"b": [...]} is the request shape; accepting it would write the
