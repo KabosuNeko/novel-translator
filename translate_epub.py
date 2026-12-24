@@ -1892,7 +1892,7 @@ def format_anchors(anchors: list) -> str:
 
 
 def anchor_status(anchor: dict, src_text: str, dst_text: str) -> str:
-    """confirmed / partial / missing / not_checked for one anchor."""
+    """confirmed / partial / drifted / missing / not_checked for one anchor."""
     if not _anchor_source_present(anchor["source"], src_text):
         return "not_checked"
     target = anchor["target"]
@@ -1907,15 +1907,6 @@ def anchor_status(anchor: dict, src_text: str, dst_text: str) -> str:
         if overlap > 0:
             return "drifted"
     return "missing"
-
-
-def check_verbatim_anchors(anchors: list, src_text: str, dst_text: str) -> list:
-    out = []
-    for a in anchors:
-        status = anchor_status(a, src_text, dst_text)
-        if status != "not_checked":
-            out.append({**a, "status": status})
-    return out
 
 
 def system_prompt(src: str, dst: str, glossary: str, cast: str, json_mode: bool,
@@ -4623,8 +4614,7 @@ def build_glossary(book: dict, args) -> list:
     """
     docs = []
     for name in book["spine"]:
-        low = name.lower()
-        if any(k in low for k in ("cover", "copyright", "signup", "colophon", "title", "toc", "nav")):
+        if _memory_skip_doc(name):
             continue
         docs.append(name)
         if len(docs) >= 3:

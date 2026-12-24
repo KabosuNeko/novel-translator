@@ -2286,8 +2286,9 @@ class TestLintAndAudit(unittest.TestCase):
         src = "<p>Promise me now. See you soon.</p>"
         dst = "<p>Hứa với tôi ngay.</p>"
         anchors = "Promise me now\tHứa với tôi ngay\nSee you soon\tHẹn gặp lại"
-        statuses = {a["source"]: a["status"] for a in te.check_verbatim_anchors(
-            te.parse_anchors(anchors), "Promise me now. See you soon.", "Hứa với tôi ngay.")}
+        statuses = {a["source"]: te.anchor_status(
+            a, "Promise me now. See you soon.", "Hứa với tôi ngay.")
+            for a in te.parse_anchors(anchors)}
         self.assertEqual(statuses["Promise me now"], "confirmed")
         self.assertEqual(statuses["See you soon"], "missing")
         f = te.lint_chapter(src, dst, "en", "vi", anchors_text=anchors)
