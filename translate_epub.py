@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Batch-translate EPUB novels (English/Japanese/Chinese -> Vietnamese).
 
-Reads an EPUB, extracts chapter text, translates it via OpenRouter or the
-official DeepSeek API, and writes a new EPUB preserving the original
+Reads an EPUB, extracts chapter text, translates it via OpenRouter, the official
+DeepSeek API or OpenCode, and writes a new EPUB preserving the original
 structure: images, CSS, fonts and inline text formatting
 (italic/bold/underline/sup/sub) are kept.
 
@@ -110,8 +110,8 @@ def _account_usage(usage, count: int = 1) -> None:
         cache_read = oc["tokens"].get("cache_read")
         if isinstance(cache_read, (int, float)):
             cached = float(cache_read)
-    input_t = num("prompt_tokens", "input_tokens", "prompt_eval_count")
-    output_t = num("completion_tokens", "output_tokens", "eval_count")
+    input_t = num("prompt_tokens", "input_tokens")
+    output_t = num("completion_tokens", "output_tokens")
     cost = num("cost")
     list_cost = num("list_cost")
     allowance = num("allowance")
@@ -153,16 +153,15 @@ def usage_summary() -> str:
 # measured). Override via --or-provider, disable via --no-or-lock.
 OPENROUTER_PROVIDER = "StreamLake"
 OPENROUTER_LOCK = {"provider": OPENROUTER_PROVIDER, "enabled": True}
-# Extra sampling params for both cloud backends (chosen setup: temperature 0.38
+# Extra sampling params for OpenRouter and DeepSeek (chosen setup: temperature 0.38
 # is the CLI default; these keep output consistent for long translation runs).
 SAMPLE_PARAMS = {"top_p": 0.88, "frequency_penalty": 0.05,
                  "presence_penalty": 0.0}
 ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 
 # Reading-comfort CSS appended to every stylesheet of the output EPUB (unless
-# --no-relax-css): block
-# spacing between paragraphs, no first-line indent, relaxed line-height, soft
-# side margins. Appended AFTER the publisher CSS so equal-specificity rules win
+# --no-relax-css): block spacing between paragraphs, no first-line indent,
+# relaxed line-height, soft side margins. Appended AFTER the publisher CSS so equal-specificity rules win
 # in cascade; class-based rules (e.g. .section-marking, .noindent) still win.
 # Marker text is frozen: changing it would re-append the CSS to EPUBs already relaxed.
 READING_CSS_MARKER = "/* ---- reading-layout (anoseka) ---- */"
@@ -367,7 +366,6 @@ def read_epub(path: str) -> dict:
 
 def _replace_retry(src: str, dst: str) -> None:
     """os.replace with retries for transient Windows file locks (AV/indexer)."""
-    last = None
     for attempt in range(8):
         try:
             os.replace(src, dst)
@@ -380,10 +378,7 @@ def _replace_retry(src: str, dst: str) -> None:
             )
             if not transient or attempt == 7:
                 raise
-            last = e
             time.sleep(0.05 * (attempt + 1))
-    if last is not None:
-        raise last
 
 
 def _fsync_dir(folder: str) -> None:
