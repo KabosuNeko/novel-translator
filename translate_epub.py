@@ -1172,7 +1172,7 @@ def protect_inline(inner_html: str, table: dict | None = None) -> tuple[str, boo
     collision = SENTINEL in inner_html or SENTINEL_CLOSE in inner_html
     if collision:
         for node in soup.find_all(string=True):
-            if SENTINEL in node or SENTINEL_CLOSE in node:
+            if not _is_hidden(node) and (SENTINEL in node or SENTINEL_CLOSE in node):
                 node.replace_with(node.replace(SENTINEL, _LIT_OPEN)
                                      .replace(SENTINEL_CLOSE, _LIT_CLOSE))
     if table is None:

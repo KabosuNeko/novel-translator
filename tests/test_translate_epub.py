@@ -103,7 +103,7 @@ class TestLiteralMarkup(unittest.TestCase):
                          "[VI] <Level Up> Rank <B> & 3 < 5x")
 
     def test_comments_are_never_sent_or_shown(self):
-        sent, out = self._echo("<body><!-- top --><p>Hello<!-- secret --> world<?pb n='1'?></p>"
+        sent, out = self._echo("<body><!-- top --><p>Hello<!-- [[secret]] --> world<?pb n='1'?></p>"
                                "<blockquote><!-- c --><p>one</p><p>two</p></blockquote></body>")
         self.assertEqual(sent, ["Hello world", "one", "two"])
         soup = BeautifulSoup(out, "html.parser")
