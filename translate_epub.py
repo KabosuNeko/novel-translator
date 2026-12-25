@@ -1502,7 +1502,10 @@ def build_chunks(blocks: list, max_chars: int, max_words: int = 0,
             # chunk because it is followed by a divider).
             chunks[-1].append(b)
             continue
-        if not cur and (n > max_chars or (max_words and w > max_words)) and soup is not None:
+        if (n > max_chars or (max_words and w > max_words)) and soup is not None:
+            if cur:
+                chunks.append(cur)
+                cur, cur_len, cur_words = [], 0, 0
             for part in _split_block(b, soup, max_chars, max_words):
                 chunks.append([part])
             continue

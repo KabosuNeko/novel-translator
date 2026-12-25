@@ -186,6 +186,35 @@ class TestChunking(unittest.TestCase):
         # parts are spliced into the soup so translated content survives
         self.assertEqual(len(soup.find_all("p")), 3)
 
+    def test_oversized_block_after_a_short_one_is_split(self):
+        """An open chunk must not let the next oversized paragraph through whole."""
+        long_text = " ".join(f"Line {i} ends here." for i in range(100))
+        html = (f'<body><p id="a">First words.</p><p id="b">{long_text}</p>'
+                '<p id="c">Last words.</p></body>')
+
+        def norm(text):
+            return " ".join(text.split())
+
+        for size, words in ((300, 0), (10 ** 6, 50)):
+            with self.subTest(chunk_size=size, chunk_words=words):
+                soup = BeautifulSoup(html, "html.parser")
+                texts = [" ".join(b.get_text(" ", strip=False) for b in c) for c in
+                         te.build_chunks(list(te.iter_blocks(soup)), size, words, soup)]
+                self.assertLessEqual(max(map(len, texts)), size)
+                if words:
+                    self.assertLessEqual(max(map(te._count_words, texts)), words)
+                self.assertEqual(norm(" ".join(texts)), f"First words. {long_text} Last words.")
+
+                sent = []
+                with mock.patch.object(te, "translate", _echo_translate(sent)):
+                    out = te.translate_document(
+                        {"entries": {"c.xhtml": html.encode()}}, "c.xhtml",
+                        _doc_args(chunk_size=size, chunk_words=words), "", "", "")
+                self.assertGreater(len(sent), 3)
+                blocks = BeautifulSoup(out, "html.parser").find_all("p")
+                self.assertEqual([b.get("id") for b in blocks], ["a", "b", "c"])
+                self.assertEqual(norm(blocks[1].get_text().replace("[VI] ", "")), long_text)
+
     def test_oversized_inline_wrapper_is_split(self):
         """A 3000-word <i> letter must not become one oversized request, and
         the parts keep the italic formatting."""
