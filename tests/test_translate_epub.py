@@ -186,6 +186,35 @@ class TestChunking(unittest.TestCase):
         # parts are spliced into the soup so translated content survives
         self.assertEqual(len(soup.find_all("p")), 3)
 
+    def test_oversized_block_after_a_short_one_is_split(self):
+        """An open chunk must not let the next oversized paragraph through whole."""
+        long_text = " ".join(f"Line {i} ends here." for i in range(100))
+        html = (f'<body><p id="a">First words.</p><p id="b">{long_text}</p>'
+                '<p id="c">Last words.</p></body>')
+
+        def norm(text):
+            return " ".join(text.split())
+
+        for size, words in ((300, 0), (10 ** 6, 50)):
+            with self.subTest(chunk_size=size, chunk_words=words):
+                soup = BeautifulSoup(html, "html.parser")
+                texts = [" ".join(b.get_text(" ", strip=False) for b in c) for c in
+                         te.build_chunks(list(te.iter_blocks(soup)), size, words, soup)]
+                self.assertLessEqual(max(map(len, texts)), size)
+                if words:
+                    self.assertLessEqual(max(map(te._count_words, texts)), words)
+                self.assertEqual(norm(" ".join(texts)), f"First words. {long_text} Last words.")
+
+                sent = []
+                with mock.patch.object(te, "translate", _echo_translate(sent)):
+                    out = te.translate_document(
+                        {"entries": {"c.xhtml": html.encode()}}, "c.xhtml",
+                        _doc_args(chunk_size=size, chunk_words=words), "", "", "")
+                self.assertGreater(len(sent), 3)
+                blocks = BeautifulSoup(out, "html.parser").find_all("p")
+                self.assertEqual([b.get("id") for b in blocks], ["a", "b", "c"])
+                self.assertEqual(norm(blocks[1].get_text().replace("[VI] ", "")), long_text)
+
     def test_oversized_inline_wrapper_is_split(self):
         """A 3000-word <i> letter must not become one oversized request, and
         the parts keep the italic formatting."""
@@ -380,6 +409,39 @@ class TestNcxLabelText(unittest.TestCase):
         self.assertEqual(te._ncx_label_text("Chapter 1: Rhea", en2vi, "vi"), "Chương 1: Rhea")
         self.assertEqual(te._ncx_label_text("第一章", {}, "vi"), "Chương 1")
         self.assertEqual(te._ncx_label_text("第 3 章", {}, "vi"), "Chương 3")
+
+    def test_chapter_title_is_kept_without_a_translated_toc(self):
+        for label, want in (
+                ("Chapter 1: The Beginning", "Chương 1: The Beginning"),
+                ("Chapter 1 - The Beginning", "Chương 1: The Beginning"),
+                ("Chapter 1 The Beginning", "Chương 1: The Beginning"),
+                ("Chapter 1. The Beginning", "Chương 1: The Beginning"),
+                ("Chapter 1.5: Interlude", "Chương 1.5: Interlude"),
+                ("Chapter 1", "Chương 1"),
+                ("Chapter 1:", "Chương 1"),
+                ("第1章 始まり", "Chương 1: 始まり"),
+                ("第1章：始まり", "Chương 1: 始まり"),
+                ("第1章", "Chương 1"),
+                ("第一章 开始", "Chương 1: 开始"),
+                ("第十二章-开始", "Chương 12: 开始"),
+                ("第十二章", "Chương 12")):
+            with self.subTest(label):
+                self.assertEqual(te._ncx_label_text(label, {}, "vi"), want)
+        translated = {"Chapter 1: Leah": "Chương 1: Khởi đầu"}
+        for label in ("Chapter 1: Rhea", "第一章 开始"):
+            self.assertEqual(te._ncx_label_text(label, translated, "vi"), "Chương 1: Khởi đầu")
+        self.assertEqual(te._ncx_label_text("Chapter 1: Rhea", {}, "fr"), "Chapter 1: Rhea")
+
+    def test_ncx_and_nav_keep_the_chapter_title(self):
+        book = {"opf_name": "content.opf", "spine": [], "entries": {
+            "toc.ncx": (f'<ncx xmlns="{te.NCX_NS}"><navMap><navPoint><navLabel>'
+                        "<text>Chapter 1: The Beginning</text></navLabel>"
+                        '<content src="c1.xhtml"/></navPoint></navMap></ncx>').encode(),
+            "nav.xhtml": (b'<html><body><nav epub:type="toc"><ol><li><a href="c1.xhtml">'
+                          b"Chapter 1: The Beginning</a></li></ol></nav></body></html>")}}
+        te.localize_meta(book, {}, "vi")
+        for name in ("toc.ncx", "nav.xhtml"):
+            self.assertIn(">Chương 1: The Beginning<", book["entries"][name].decode())
 
     def test_fallback_table_and_keep(self):
         self.assertEqual(te._ncx_label_text("Map", {}, "vi"), "Bản đồ")

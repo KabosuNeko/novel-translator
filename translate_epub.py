@@ -711,13 +711,16 @@ def _ncx_label_text(label: str, en2vi: dict, dst: str) -> str:
     Exact match wins, then "Chapter N" / "第N章" (Latin or Chinese numerals)
     is matched by its number against the translated TOC labels (covers
     EN/NCX label mismatches like the community rename of a character), then
-    the static genre-neutral table. Labels that still can't be translated
-    are kept unchanged rather than invented.
+    "Chương N" plus the untranslated chapter title, then the static
+    genre-neutral table. Labels that still can't be translated are kept
+    unchanged rather than invented.
     """
     if label in en2vi:
         return en2vi[label]
+    title = ""
     m = re.match(r"^第\s*([零一二三四五六七八九十百千两]+)\s*章", label)
     if m and _cn_numeral_to_arabic(m.group(1)) is not None:
+        title = label[m.end():]
         label = "第" + _cn_numeral_to_arabic(m.group(1)) + "章"
     m = re.match(r"^(?:Chapter|Chương)\s+(\d+)", label, re.IGNORECASE)
     if not m:
@@ -729,7 +732,10 @@ def _ncx_label_text(label: str, en2vi: dict, dst: str) -> str:
             if em and em.group(1) == num:
                 return vi
         if dst.lower().startswith("vi"):
-            return "Chương " + num
+            # "Chapter 1.5" is its own chapter, not chapter 1 titled "5".
+            part, title = re.match(r"((?:[.-]\d+)?)[\s:：.、\-–—]*(.*)",
+                                   title or label[m.end():], re.DOTALL).groups()
+            return f"Chương {num}{part}" + (f": {title}" if title else "")
     if dst.lower().startswith("vi"):
         return FALLBACK_VI_LABELS.get(label, label)
     return label
@@ -1502,7 +1508,10 @@ def build_chunks(blocks: list, max_chars: int, max_words: int = 0,
             # chunk because it is followed by a divider).
             chunks[-1].append(b)
             continue
-        if not cur and (n > max_chars or (max_words and w > max_words)) and soup is not None:
+        if (n > max_chars or (max_words and w > max_words)) and soup is not None:
+            if cur:
+                chunks.append(cur)
+                cur, cur_len, cur_words = [], 0, 0
             for part in _split_block(b, soup, max_chars, max_words):
                 chunks.append([part])
             continue

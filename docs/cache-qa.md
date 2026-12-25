@@ -63,7 +63,8 @@
   nhãn đã dịch. Cache cũ thiếu href → rebuild ra TOC không bấm được; khi đó khôi
   phục href từ EPUB nguồn theo vị trí rồi rebuild.
 - Localize metadata (`--no-localize-meta` để tắt): nhãn `toc.ncx`/`nav.xhtml` lấy
-  từ trang TOC đã dịch (khớp số chương), `dc:title`/`docTitle` chỉ đổi "Volume N"/
+  từ trang TOC đã dịch (khớp số chương); không khớp thì "Chapter N: X"/"第N章 X" →
+  "Chương N: X", X giữ tiếng gốc. `dc:title`/`docTitle` chỉ đổi "Volume N"/
   "第N巻" → "Tập N" — tên series không bao giờ bị viết lại.
 - `--strip-publisher` (mặc định TẮT) xoá trang + ảnh NXB theo từ khóa basename;
   phải gỡ cả manifest/spine/ncx, meta cover, guide reference, link trong nav
