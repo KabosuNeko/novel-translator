@@ -11,6 +11,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import types
 import unittest
 import zipfile
@@ -62,7 +63,67 @@ class TestInlineProtect(unittest.TestCase):
         self.assertFalse(ok)
 
 
+class TestOversizedBlock(unittest.TestCase):
+    def test_split_paragraph_is_one_block_again_in_the_output(self):
+        """Left split, it repeated the id, added table cells, and made lint report
+        a structure change that no paid fix round could repair."""
+        text = "Aa bb cc dd. " * 60
+        src = f'<table><tr><td id="n1">{text}</td></tr></table><p id="n2">{text}</p>'
+        sent = []
+        book = {"entries": {"c.xhtml": src.encode()}}
+        with mock.patch.object(te, "translate", _echo_translate(sent)):
+            out = te.translate_document(book, "c.xhtml", _doc_args(chunk_size=200), "", "", "")
+        self.assertGreater(len(sent), 2)
+        soup = BeautifulSoup(out, "html.parser")
+        self.assertEqual([len(soup.find_all(id=i)) for i in ("n1", "n2")], [1, 1])
+        self.assertEqual(len(soup.find_all("td")), 1)
+        self.assertEqual(soup.p.get_text().count("Aa bb cc dd."), 60)
+        self.assertNotIn(".[VI]", soup.p.get_text())
+        self.assertNotIn("STRUCTURE", [f["type"] for f in te.lint_chapter(src, out, "en", "vi")])
+
+
+class TestLiteralMarkup(unittest.TestCase):
+    """Text that only looks like markup is prose; hidden nodes are not."""
+    HTML = "<body><p>&lt;Level Up&gt; Rank <i>&lt;B&gt;</i> &amp; 3 &lt; 5<br/>x</p></body>"
+
+    def _echo(self, html):
+        sent = []
+        book = {"entries": {"c.xhtml": html.encode()}, "spine": ["c.xhtml"]}
+        old, te.translate = te.translate, _echo_translate(sent)
+        try:
+            out = te.translate_document(book, "c.xhtml", _doc_args(), "", "", "")
+        finally:
+            te.translate = old
+        return sent, out
+
+    def test_angle_bracket_text_is_sent_and_kept(self):
+        sent, out = self._echo(self.HTML)
+        self.assertEqual(sent, ["<Level Up> Rank [[i]]<B>[[/i]] & 3 < 5[[#0 br]]x"])
+        self.assertEqual(BeautifulSoup(out, "html.parser").p.get_text(),
+                         "[VI] <Level Up> Rank <B> & 3 < 5x")
+
+    def test_comments_are_never_sent_or_shown(self):
+        sent, out = self._echo("<body><!-- top --><p>Hello<!-- [[secret]] --> world<?pb n='1'?></p>"
+                               "<blockquote><!-- c --><p>one</p><p>two</p></blockquote></body>")
+        self.assertEqual(sent, ["Hello world", "one", "two"])
+        soup = BeautifulSoup(out, "html.parser")
+        self.assertNotIn("secret", out)
+        self.assertEqual(len(soup.find_all("p")), 3)
+
+class TestCopiedContext(unittest.TestCase):
+    def test_every_json_answer_drops_a_copied_note(self):
+        """Image captions, QA fixes and polish also send ctx, not only chapters."""
+        note = "GLOSSARY FOR THIS CHUNK (apply to names/terms present here):"
+        answer = json.dumps({"t": [note + " Hiệp sĩ dũng cảm"]})
+        with mock.patch.object(te, "translate", return_value=answer):
+            self.assertEqual(te.translate_chunk("m", "s", "f", ["A brave knight"], 0, 10, 1, 0,
+                                                context=note), ["Hiệp sĩ dũng cảm"])
+
+
 class TestParseChunkAnswer(unittest.TestCase):
+    def test_fence_after_a_blank_line(self):
+        self.assertEqual(te.parse_chunk_answer('\n```json\n{"t": ["x"]}\n```', ["a"]), ["x"])
+
     def test_input_echo_is_not_a_translation(self):
         """{"b": [...]} is the request shape; accepting it would write the
         source back as the translation without any error."""
@@ -71,6 +132,8 @@ class TestParseChunkAnswer(unittest.TestCase):
     def test_alternate_output_shapes_still_work(self):
         self.assertEqual(te.parse_chunk_answer('{"t": ["x"]}', ["a"]), ["x"])
         self.assertEqual(te.parse_chunk_answer('{"translations": ["y"]}', ["a"]), ["y"])
+        self.assertEqual(te.parse_chunk_answer(
+            '{"t": [{"id": 1, "text": "z"}, {"id": 0, "translation": "y"}]}', ["a", "b"]), ["y", "z"])
 
 
 class TestChunking(unittest.TestCase):
@@ -439,8 +502,8 @@ class TestStripPublisher(unittest.TestCase):
         }
         te.strip_publisher(book, changed, ("copyright", "logo"))
         doc = changed["OEBPS/chap1.xhtml"].decode("utf-8")
-        self.assertNotIn("src='images/logo.png'", doc)
-        self.assertNotIn("href='copyright.xhtml'", doc)
+        self.assertNotIn("images/logo.png", doc)
+        self.assertNotIn("copyright.xhtml", doc)
         self.assertIn('srcset="images/hero.jpg 1x"', doc)
         self.assertIn("copyright", doc)
         css = book["entries"]["OEBPS/style.css"].decode("utf-8")
@@ -527,6 +590,14 @@ class TestNestedBlockDedup(unittest.TestCase):
             block.append("translated")
         self.assertEqual(len(soup.find("blockquote").find_all("p")), 2)
 
+    def test_inline_label_beside_nested_blocks_is_yielded(self):
+        soup = BeautifulSoup(
+            '<ol><li><a href="p1">Part 1</a><ol><li><a href="c1">Ch 1</a></li></ol></li>'
+            "<li><b>Note</b><p>desc</p></li><li><a href='i'><img src='i'/></a><p>x</p></li></ol>",
+            "html.parser")
+        self.assertEqual([b.get_text() for b in te.iter_blocks(soup)],
+                         ["Part 1", "Ch 1", "Note", "desc", "x"])
+
 
 class TestInlineNesting(unittest.TestCase):
     def test_ruby_nesting_roundtrip(self):
@@ -607,6 +678,13 @@ class TestOpaquePlaceholders(unittest.TestCase):
         self.assertIsNotNone(italic)
         self.assertEqual(len(italic.find_all("img")), 1)
 
+    def test_placeholder_keeps_its_place_before_inline_siblings(self):
+        inner = 'A<br/>B <i>c</i> D<img src="i.png"/><b>e</b>'
+        for translated in ("A[[#0 br]]B [[i]]c[[/i]] D[[#1 img]][[b]]e[[/b]]",
+                           "[[b]]x[[#0 br]]y [[i]]z[[/i]] w[[/b]] [[#1 img]]"):
+            _text, block = self._rewrite(inner, translated)
+            self.assertEqual(te.protect_inline(block.decode_contents())[0], translated)
+
     def test_svg_keeps_its_geometry(self):
         _text, block = self._rewrite('<svg viewBox="0 0 10 10"><circle r="4"/></svg>',
                                      "[[#0 svg]]")
@@ -638,7 +716,7 @@ def _doc_args(**over):
 def _echo_translate(sent):
     """Stub backend: echoes every item with a [VI] prefix and records them."""
     def fake(model, system, user, temperature, max_tokens, timeout, json_mode=False,
-             provider="openrouter", openrouter_delay=0.0, deepseek_delay=0.0):
+             provider="openrouter", openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
         items = json.loads(user)["b"]
         sent.extend(items)
         return json.dumps({"t": ["[VI] " + s for s in items]})
@@ -809,6 +887,31 @@ class TestQaLoop(unittest.TestCase):
                 te.translate = old
 
 
+class TestQaUnreadableReport(unittest.TestCase):
+    def test_cut_off_report_is_not_recorded_as_a_clean_review(self):
+        """Saved as .qa.json it would count as reviewed forever, with 0 errors."""
+        book = {"entries": {"c1.xhtml": b"<p>One.</p>"}, "spine": ["c1.xhtml"]}
+        for answer, readable in (('{"errors": [{"severity": "HI', False), ("{}", False),
+                                 ("null", False), ('{"errors": []}', True), ("[]", True)):
+            with self.subTest(answer), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(te, "translate", return_value=answer):
+                args = _doc_args(cache_dir=tmp, no_cache=False, qa_chapter=True)
+                html, _note, err = te.qa_and_fix_chapter(book, "c1.xhtml", "<p>Mot.</p>", args,
+                                                         "", "", "", "")
+                self.assertEqual(html, "<p>Mot.</p>")
+                self.assertEqual(err is None, readable)
+                self.assertEqual(os.path.exists(os.path.join(tmp, "c1.xhtml.qa.json")), readable)
+                self.assertEqual(te._chapter_qa_blocked(tmp, "c1.xhtml"), not readable)
+
+
+class TestFixCandidateGuard(unittest.TestCase):
+    def test_brackets_from_the_book_are_not_a_leak(self):
+        src = "<p>[[Skill]] up</p>"
+        self.assertEqual(te._fix_candidate_valid(src, "<p>[[Skill]] tăng</p>"), (True, ""))
+        self.assertFalse(te._fix_candidate_valid("<p>Skill up</p>", "<p>[[i]]Skill</p>")[0])
+        self.assertFalse(te._fix_candidate_valid(src, "<p>[[Skill]] tăng [[b]]</p>")[0])
+
+
 class TestQaTerms(unittest.TestCase):
     def test_write_qa_terms_dedupes_and_is_append_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -856,6 +959,34 @@ class TestStripPublisherNav(unittest.TestCase):
         changed = {"OEBPS/nav.xhtml": self.NAV.encode()}
         te.strip_publisher(book, changed, ("copyright",))
         self.assertNotIn("copyright.xhtml", changed["OEBPS/nav.xhtml"].decode())
+
+
+    def test_ncx_in_another_folder_and_nested_points_are_cleaned(self):
+        def point(src, inner=""):
+            return f'<navPoint><content src="../{src}"/>{inner}</navPoint>'
+        book = self._book()
+        book["entries"]["OEBPS/nav/toc.ncx"] = (
+            f'<ncx xmlns="{te.NCX_NS}"><navMap>' + point("copyright.xhtml")
+            + point("c1.xhtml", point("copyright.xhtml")) + "</navMap></ncx>").encode()
+        te.strip_publisher(book, {}, ("copyright",))
+        ncx = book["entries"]["OEBPS/nav/toc.ncx"].decode()
+        self.assertNotIn("copyright.xhtml", ncx)
+        self.assertIn("c1.xhtml", ncx)
+
+    def test_chapters_nested_under_a_stripped_page_stay_in_the_menu(self):
+        book = self._book("<html><body><nav epub:type='toc'><ol><li><a href='copyright.xhtml'>V1</a>"
+                          "<ol><li><a href='c1.xhtml'>1</a></li></ol></li></ol></nav></body></html>")
+        book["entries"]["OEBPS/toc.ncx"] = (
+            f'<ncx xmlns="{te.NCX_NS}"><navMap><navPoint><content src="copyright.xhtml"/>'
+            '<navPoint><content src="c1.xhtml"/></navPoint><navPoint><content src="c2.xhtml"/>'
+            "</navPoint></navPoint></navMap></ncx>").encode()
+        te.strip_publisher(book, {}, ("copyright",))
+        for name in ("OEBPS/toc.ncx", "OEBPS/nav.xhtml"):
+            self.assertNotIn("copyright.xhtml", book["entries"][name].decode())
+            self.assertIn("c1.xhtml", book["entries"][name].decode())
+        ncx = book["entries"]["OEBPS/toc.ncx"].decode()
+        self.assertLess(ncx.index("c1.xhtml"), ncx.index("c2.xhtml"))
+        self.assertIn("<span>V1</span><ol>", book["entries"]["OEBPS/nav.xhtml"].decode())
 
 
 class TestBlockTagCoverage(unittest.TestCase):
@@ -969,6 +1100,30 @@ class TestBatchApi(unittest.TestCase):
         self.assertEqual(len(urls), 2)
         self.assertTrue(urls[0].endswith("/api/v1/batches/batch_9"))
 
+    def test_wait_survives_a_temporary_poll_failure(self):
+        """The batch is already paid for: a dropped connection or a 5xx while
+        polling must not abandon it."""
+        seq = [TimeoutError("read timed out"),
+               te.urllib.error.HTTPError("u", 502, "bad", {}, io.BytesIO(b"{}")),
+               io.BytesIO(b'{"status": "completed"}')]
+        with mock.patch.object(te.urllib.request, "urlopen", side_effect=seq), \
+                mock.patch.object(te, "OPENROUTER_KEYS", ["k"]), \
+                mock.patch.object(te.time, "sleep"):
+            self.assertEqual(te.batch_wait("b", poll=1, timeout=60)["status"], "completed")
+
+    def test_rate_limit_rotates_the_submit_key_but_not_the_poll_key(self):
+        def limited(*_a, **_k):
+            raise te.urllib.error.HTTPError("u", 429, "slow", {}, io.BytesIO(b"{}"))
+        for method, keys, error in (("POST", ["k1", "k2", "k1"], te.BackendRequest),
+                                    ("GET", ["k1"] * 3, te.ServerError)):
+            with mock.patch.object(te.urllib.request, "urlopen", side_effect=limited) as opened, \
+                    mock.patch.object(te, "OPENROUTER_KEYS", ["k1", "k2"]), \
+                    mock.patch.dict(te._KEY_IDX, OPENROUTER=0), \
+                    mock.patch.object(te.time, "sleep"), self.assertRaises(error):
+                te._batch_call(method, "https://example.invalid", {})
+            self.assertEqual([c.args[0].get_header("Authorization") for c in opened.call_args_list],
+                             ["Bearer " + k for k in keys])
+
     def test_wait_gives_up_after_timeout(self):
         old_call, old_sleep = te._batch_call, te.time.sleep
         te._batch_call, te.time.sleep = lambda *a, **k: {"status": "in_progress"}, lambda _s: None
@@ -1041,7 +1196,8 @@ class TestBatchBookFlow(unittest.TestCase):
     def test_cached_chapter_still_gets_qa(self):
         calls = []
 
-        def fake_qa(book, doc, html, args, glossary, cast_text, cast_hint, instructions):
+        def fake_qa(book, doc, html, args, glossary, cast_text, cast_hint, instructions,
+                    memory_text=""):
             calls.append(doc)
             return html, "QA written", None
 
@@ -1068,6 +1224,12 @@ class TestBatchBookFlow(unittest.TestCase):
         self.assertIn("[VI] One.", changed["OEBPS/c1.xhtml"].decode())   # sync retry
         self.assertIn("[BATCH] Two.", changed["OEBPS/c2.xhtml"].decode())
         self.assertTrue(sent)
+
+    def test_one_failed_chapter_does_not_lose_the_rest(self):
+        with mock.patch(f"{__name__}._echo_translate",
+                        lambda _sent: mock.Mock(side_effect=te.BackendRequest("502"))):
+            changed, *_ = self._run(fail_first=True)
+        self.assertEqual(list(changed), ["OEBPS/c2.xhtml"])
 
     def test_pinned_submit_falls_back_to_unpinned(self):
         """Not every host serves a :batch endpoint, so a pinned submit may 404;
@@ -1176,7 +1338,8 @@ class TestListModels(unittest.TestCase):
 
     def test_cheapest_sorts_on_output_price(self):
         out = self._run(sort="cheap")
-        self.assertTrue(out.strip().splitlines()[1].startswith("b/mid"))
+        self.assertEqual([ln.split()[0] for ln in out.strip().splitlines()[1:]],
+                         ["b/mid:batch", "b/mid", "a/newest"])
 
     def test_pattern_filter_and_no_match(self):
         self.assertNotIn("a/newest", self._run(pattern="b/"))
@@ -1325,14 +1488,15 @@ class TestQaReview(unittest.TestCase):
                            json_mode=False, provider="openrouter",
                            openrouter_delay=0.0, **kwargs):
             calls.append((system, user, temperature, max_tokens))
+            self.assertEqual((provider, kwargs["opencode_delay"]), ("opencode-go", 2.0))
             return "KHÔNG CÓ LỖI"
 
         old = te.translate
         te.translate = fake_translate
         try:
             report = te.qa_review_document("src text", "dst text", "gl", "cast",
-                                           "ins", "m", 12000, 60, 4096,
-                                           "openrouter")
+                                           "ins", "m", 12000, 60,
+                                           "opencode-go", opencode_delay=2.0)
             self.assertEqual(report, "KHÔNG CÓ LỖI")
             sys_p, user, temp, max_tokens = calls[0]
             self.assertIn("QA/QC", sys_p)
@@ -1345,20 +1509,20 @@ class TestQaReview(unittest.TestCase):
             te.translate = old
 
     def test_qa_caps_long_chapters(self):
-        long_src = "x" * 60000
+        calls = []
 
         def fake_translate(model, system, user, temperature, max_tokens, timeout,
                            json_mode=False, provider="openrouter",
                            openrouter_delay=0.0, **kwargs):
-            self.assertLessEqual(len(user), 50000 * 2 + 2000)
-            self.assertIn("truncated", user)
+            calls.append((user.count("x"), user.count("y"), user.count("...(truncated)")))
             return "KHÔNG CÓ LỖI"
 
         old = te.translate
         te.translate = fake_translate
         try:
-            te.qa_review_document(long_src, "short dst", "", "", "", "m",
-                                  12000, 60, 4096, "openrouter")
+            te.qa_review_document("x" * 60000, "y" * 60000, "", "", "", "m",
+                                  12000, 60, "openrouter")
+            self.assertEqual(calls, [(50000, 50000, 2)])
         finally:
             te.translate = old
 
@@ -1385,7 +1549,7 @@ class TestImgAltTranslation(unittest.TestCase):
         old = te.translate
         te.translate = fake_translate
         try:
-            n = te.translate_img_attrs(soup, "m", "s", "fs", 0.38, 1000, 60, 1, 4096, "openrouter")
+            n = te.translate_img_attrs(soup, "m", "s", "fs", 0.38, 1000, 60, 1, "openrouter")
             self.assertEqual(n, 2)
             img = soup.find("img")
             self.assertEqual(img["alt"], "Một hiệp sĩ dũng cảm")
@@ -1407,7 +1571,7 @@ class TestCompactJsonSchema(unittest.TestCase):
         old = te.translate
         te.translate = fake_translate
         try:
-            out = te.translate_chunk("m", "s", "fs", ["Hello", "World"], 0.38, 1000, 60, 1, 4096, "openrouter")
+            out = te.translate_chunk("m", "s", "fs", ["Hello", "World"], 0.38, 1000, 60, 1, "openrouter")
             self.assertEqual(out, ["Xin chào", "Thế giới"])
         finally:
             te.translate = old
@@ -1472,9 +1636,6 @@ class TestEvalModelScore(unittest.TestCase):
         result = eval_model.score(["Mira ran."], None, te.parse_glossary("Mira\tMira"), "en")
         self.assertEqual(result, {"json": [0, 1], "tokens": [0, 1], "glossary": [0, 1], "script": [0, 1]})
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 class TestAuditFixes(unittest.TestCase):
     def test_blank_answer_for_real_source_is_rejected(self):
@@ -1610,6 +1771,24 @@ class TestPdf2EpubSplit(unittest.TestCase):
         self.assertEqual(chapters[1][1], ["Ch1 text"])
         self.assertEqual(chapters[2][1], ["Ch2 text"])
 
+    def test_out_of_order_bookmarks_do_not_repeat_pages(self):
+        chapters = self.p2e.split_by_toc([[1, "A", 4], [1, "B", 2]], ["1", "2", "3", "4"])
+        self.assertEqual(chapters, [("Mở đầu", ["1"]), ("B", ["2", "3"]), ("A", ["4"])])
+
+    def test_each_honors_sort_date(self):
+        done = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, mtime in (("02.pdf", 200), ("10.pdf", 100)):
+                path = os.path.join(tmp, name)
+                open(path, "w").close()
+                os.utime(path, (mtime, mtime))
+            with mock.patch.object(self.p2e, "pdf_metadata", return_value={"title": "T", "author": ""}), \
+                    mock.patch.object(self.p2e, "convert_single",
+                                      side_effect=lambda p, *a, **k: done.append(os.path.basename(p))), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.p2e.convert_each(tmp, "S", True, False)
+        self.assertEqual(done, ["10.pdf", "02.pdf"])
+
     def test_no_bookmarks(self):
         self.assertEqual(self.p2e.split_by_toc([], ["a"]), [])
 
@@ -1624,6 +1803,12 @@ class TestPdf2EpubSplit(unittest.TestCase):
         pages = [f"Text {i}\n\nFOOTER" for i in range(4)]
         out = self.p2e.strip_repeated_lines(pages)
         self.assertTrue(all("FOOTER" not in page for page in out))
+
+    def test_repeated_story_line_inside_pages_is_kept(self):
+        """In a 3-page chapter a short reply seen on two pages is not a header."""
+        page = "Series 1\nA{0}\nB{0}\n- Vâng.\nC{0}\nD{0}\n[site]"
+        out = self.p2e.strip_repeated_lines([page.format(i) for i in range(3)])
+        self.assertEqual(out[0], "A0\nB0\n- Vâng.\nC0\nD0")
 
     def test_html_body_escapes_text(self):
         self.assertEqual(self.p2e.html_body("A < B & C"), "<p>A &lt; B &amp; C</p>")
@@ -1853,9 +2038,8 @@ class TestMemory(unittest.TestCase):
         ]})
         summary, notes = te.parse_memory_response(resp, source)
         self.assertEqual(summary, "Tóm tắt")
-        self.assertEqual({n["kind"] for n in notes}, {"term", "address"})
-        addr = next(n for n in notes if n["kind"] == "address")
-        self.assertEqual(addr["subject"], "Alice → Bob")
+        self.assertEqual([(n["kind"], n["subject"]) for n in notes],
+                         [("term", "Hero"), ("address", "Alice → Bob")])
         self.assertTrue(all(n["origin"] == "machine_generated" for n in notes))
         self.assertEqual(te.parse_memory_response("bad json", source), (None, []))
 
@@ -1906,7 +2090,7 @@ class TestMemory(unittest.TestCase):
 
             def fake(model, system, user, temperature, max_tokens, timeout,
                      json_mode=False, provider="openrouter",
-                     openrouter_delay=0.0, deepseek_delay=0.0):
+                     openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
                 calls.append(system)
                 src = user.split("SOURCE:\n", 1)[1].split("\n\nTRANSLATION:", 1)[0]
                 if "Alice" in src:
@@ -1971,7 +2155,7 @@ class TestMemory(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             prompts.append((system, user))
             items = json.loads(user)["b"]
             return json.dumps({"t": ["[VI] " + s for s in items]})
@@ -2007,7 +2191,7 @@ class TestMemory(unittest.TestCase):
 
                 def fake(model, system, user, temperature, max_tokens, timeout,
                          json_mode=False, provider="openrouter",
-                         openrouter_delay=0.0, deepseek_delay=0.0):
+                         openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
                     systems.append((system, user))
                     if "Build continuity notes" in system:
                         src = user.split("SOURCE:\n", 1)[1].split("\n\nTRANSLATION:", 1)[0]
@@ -2058,7 +2242,7 @@ class TestPromptCacheSplit(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             calls.append((system, json.loads(user)))
             items = json.loads(user)["b"]
             return json.dumps({"t": ["[VI] " + s for s in items]})
@@ -2088,7 +2272,7 @@ class TestPromptCacheSplit(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             calls.append((system, json.loads(user)))
             items = json.loads(user)["b"]
             return json.dumps({"t": ["[VI] " + s for s in items]})
@@ -2122,7 +2306,7 @@ class TestPromptCacheSplit(unittest.TestCase):
 
         def spy(model, system, user, temperature, max_tokens, timeout,
                 json_mode=False, provider="openrouter",
-                openrouter_delay=0.0, deepseek_delay=0.0):
+                openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             calls.append(json.loads(user))
             return echo(model, system, user, temperature, max_tokens, timeout,
                         json_mode=json_mode, provider=provider,
@@ -2168,7 +2352,7 @@ class TestPromptCacheSplit(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             calls.append(json.loads(user))
             if len(calls) == 1:
                 return json.dumps({"t": ["Đây là bản dịch đoạn một."]})
@@ -2225,8 +2409,9 @@ class TestLintAndAudit(unittest.TestCase):
         src = "<p>Promise me now. See you soon.</p>"
         dst = "<p>Hứa với tôi ngay.</p>"
         anchors = "Promise me now\tHứa với tôi ngay\nSee you soon\tHẹn gặp lại"
-        statuses = {a["source"]: a["status"] for a in te.check_verbatim_anchors(
-            te.parse_anchors(anchors), "Promise me now. See you soon.", "Hứa với tôi ngay.")}
+        statuses = {a["source"]: te.anchor_status(
+            a, "Promise me now. See you soon.", "Hứa với tôi ngay.")
+            for a in te.parse_anchors(anchors)}
         self.assertEqual(statuses["Promise me now"], "confirmed")
         self.assertEqual(statuses["See you soon"], "missing")
         f = te.lint_chapter(src, dst, "en", "vi", anchors_text=anchors)
@@ -2272,6 +2457,100 @@ class TestLintAndAudit(unittest.TestCase):
                 self.assertIn(tag, joined)
 
 
+class TestFuriganaEvidence(unittest.TestCase):
+    def test_quote_without_readings_is_verified(self):
+        report = json.dumps({"errors": [{"severity": "HIGH", "type": "MISTRANSLATION",
+                                         "src": "漢字を読む。", "dst": "Đọc sai.", "detail": "x"}]})
+        html = "<p><ruby>漢字<rt>かんじ</rt></ruby>を読む。</p>"
+        book = {"entries": {"c.xhtml": html.encode()}}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(te, "qa_review_document", return_value=report), \
+                mock.patch.object(te, "translate", return_value='{"t": ["Đọc chữ Hán."]}'):
+            out, note, _err = te.qa_and_fix_chapter(
+                book, "c.xhtml", "<p>Đọc sai.</p>",
+                _doc_args(src="ja", cache_dir=tmp, no_cache=False, qa_chapter=True),
+                "", "", "", "")
+        self.assertIn("fixed 1 HIGH (1 block(s))", note)
+        self.assertEqual(out, "<p>Đọc chữ Hán.</p>")
+
+
+class TestBuildGlossary(unittest.TestCase):
+    def _build(self, *answers):
+        book = {"spine": ["c1.xhtml", "c2.xhtml"],
+                "entries": {"c1.xhtml": b"<p>a</p>", "c2.xhtml": b"<p>b</p>"}}
+        with mock.patch.object(te, "translate", side_effect=answers), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return te.build_glossary(book, _doc_args())
+
+    def test_fenced_answers_and_wrong_shapes(self):
+        pair = '{"translations": [{"term": "Alice", "translation": "A"}, "junk"]}'
+        self.assertEqual(self._build('```json\n{"terms": ["Alice", "Alice", 7]}\n```', pair, "[]"),
+                         ["Alice\tA"])
+
+    def test_term_is_retried_after_a_failed_call(self):
+        self.assertEqual(self._build('{"terms": ["Alice"]}', "bad", '{"terms": ["Alice"]}',
+                                     '{"translations": [{"term": "Alice", "translation": "A"}]}'),
+                         ["Alice\tA"])
+
+
+class TestFailedChapterExitCode(unittest.TestCase):
+    def _main(self, *flags):
+        def fake(user, **_kw):
+            if "BAD" in user:
+                raise te.BackendRequest("boom")
+            return json.dumps({"t": ["[VI] " + s for s in json.loads(user)["b"]]})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            book = os.path.join(tmp, "b.epub")
+            te.make_sample(book, "en")
+            loaded = te.read_epub(book)
+            doc = loaded["spine"][-1]
+            loaded["entries"][doc] = b"<html><body><p>BAD</p></body></html>" if flags else b"<html><body/></html>"
+            with mock.patch.object(te, "read_epub", return_value=loaded), \
+                    mock.patch.object(te, "translate", side_effect=fake), \
+                    mock.patch.object(te.time, "sleep"), \
+                    mock.patch("sys.argv", ["t", book, "--no-qa-chapter", "--retries", "0"]), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    te.main()
+                    code = 0
+                except SystemExit as e:
+                    code = e.code
+            return code, doc in err.getvalue().splitlines()[-1] if flags else None, \
+                os.path.exists(os.path.join(tmp, "b_vi.epub"))
+
+    def test_failed_chapter_is_reported_and_textless_page_is_not(self):
+        self.assertEqual(self._main("bad"), (1, True, True))
+        self.assertEqual(self._main(), (0, None, True))
+
+
+class TestTargetScripts(unittest.TestCase):
+    def test_target_language_script_is_not_a_residue(self):
+        for dst_lang, dst in (("ja", "こんにちは、世界。"), ("ko", "안녕하세요."), ("zh", "你好。")):
+            found = te.lint_chapter("<p>Hello.</p>", f"<p>{dst}</p>", "en", dst_lang)
+            self.assertNotIn("UNTRANSLATED", [f["type"] for f in found], dst_lang)
+            self.assertEqual(te._residual_script_labels(dst, "ja", dst_lang), [])
+        self.assertEqual(te._residual_script_labels("こ 한 你 Я", "ja", "vi"),
+                         ["kana", "hangul", "han", "cyrillic"])
+
+
+class TestLintFurigana(unittest.TestCase):
+    def test_readings_do_not_split_source_terms(self):
+        src = "<p><ruby>約束<rt>やくそく</rt></ruby>を守る。</p>"
+        kinds = [f["type"] for f in te.lint_chapter(
+            src, "<p>Giữ kín.</p>", "ja", "vi", glossary_text="約束を守る\tgiữ lời hứa",
+            anchors_text="約束を守る\tgiữ lời hứa")]
+        self.assertEqual(kinds, ["GLOSSARY", "ANCHOR"])
+
+    def test_per_kanji_ruby_name_still_gets_its_glossary_entry(self):
+        html = "<p><ruby>佐<rt>さ</rt></ruby><ruby>藤<rt>とう</rt></ruby>は来た。</p>"
+        book = {"entries": {"c.xhtml": html.encode()}}
+        _soup, jobs, *_ = te._prepare_document(book, "c.xhtml", _doc_args(src="ja"),
+                                               "佐藤\tSatou", "", "", "")
+        self.assertIn("Satou", jobs[0][3])
+
+
 class TestQaBlockFix(unittest.TestCase):
     def test_block_fix_only_sends_and_changes_affected_block(self):
         src = ("<html><body><p>First line.</p><p>Wrong second.</p>"
@@ -2281,7 +2560,7 @@ class TestQaBlockFix(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             req = json.loads(user)
             seen.append(req)
             return json.dumps({"t": ["Đúng dòng hai."]})
@@ -2319,7 +2598,7 @@ class TestQaBlockFix(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             return json.dumps({"t": ["Nhìn mất ảnh rồi."]})
 
         old_tr, old_qa = te.translate, te.qa_review_document
@@ -2352,7 +2631,7 @@ class TestQaBlockFix(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             req = json.loads(user)
             seen.append(req)
             return json.dumps({"t": ["[VI] " + s for s in req["b"]]})
@@ -2436,7 +2715,7 @@ class TestMemoryEnhancements(unittest.TestCase):
 
             def fake(model, system, user, temperature, max_tokens, timeout,
                      json_mode=False, provider="openrouter",
-                     openrouter_delay=0.0, deepseek_delay=0.0):
+                     openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
                 calls.append(user)
                 quote = "Bob runs." if "Bob" in user else "unknown"
                 return json.dumps({"summary": "Tóm tắt", "notes": [
@@ -2466,7 +2745,7 @@ class TestPolishAndRobustness(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             calls.append(json.loads(user))
             return json.dumps({"t": [new]})
 
@@ -2498,7 +2777,7 @@ class TestPolishAndRobustness(unittest.TestCase):
 
         def fake(model, system, user, temperature, max_tokens, timeout,
                  json_mode=False, provider="openrouter",
-                 openrouter_delay=0.0, deepseek_delay=0.0):
+                 openrouter_delay=0.0, deepseek_delay=0.0, opencode_delay=0.0):
             return json.dumps({"t": ["Xin chào, cô nói."]})
 
         old_tr = te.translate
@@ -2598,12 +2877,12 @@ class TestOpenCodeProvider(unittest.TestCase):
         return fake_urlopen
 
     def test_routes_payg_and_go_to_different_urls_and_tracks_usage(self):
-        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._OPENCODE_KEY_IDX
+        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._KEY_IDX["OPENCODE"]
         saved_usage = dict(te.USAGE)
         saved_open = te.urllib.request.urlopen
         captured = []
         te.OPENCODE_KEYS[:] = ["oc_sk_test"]
-        te._OPENCODE_KEY_IDX = 0
+        te._KEY_IDX["OPENCODE"] = 0
         for k in te.USAGE:
             te.USAGE[k] = 0 if k != "cost" else 0.0
         te.urllib.request.urlopen = self._fake_urlopen(captured)
@@ -2618,7 +2897,7 @@ class TestOpenCodeProvider(unittest.TestCase):
         finally:
             te.urllib.request.urlopen = saved_open
             te.OPENCODE_KEYS[:] = saved_keys
-            te._OPENCODE_KEY_IDX = saved_idx
+            te._KEY_IDX["OPENCODE"] = saved_idx
             te.USAGE.update(saved_usage)
         self.assertEqual(len(captured), 2)
         self.assertEqual(captured[0][0], te.OPENCODE_URL)
@@ -2633,10 +2912,10 @@ class TestOpenCodeProvider(unittest.TestCase):
         self.assertAlmostEqual(usage["cost"], 0.0084)
 
     def test_free_model_403_explains_script_restriction(self):
-        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._OPENCODE_KEY_IDX
+        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._KEY_IDX["OPENCODE"]
         saved_open = te.urllib.request.urlopen
         te.OPENCODE_KEYS[:] = ["oc_sk_test"]
-        te._OPENCODE_KEY_IDX = 0
+        te._KEY_IDX["OPENCODE"] = 0
 
         def deny(req, timeout=0):
             raise te.urllib.error.HTTPError(
@@ -2653,7 +2932,7 @@ class TestOpenCodeProvider(unittest.TestCase):
         finally:
             te.urllib.request.urlopen = saved_open
             te.OPENCODE_KEYS[:] = saved_keys
-            te._OPENCODE_KEY_IDX = saved_idx
+            te._KEY_IDX["OPENCODE"] = saved_idx
 
     def test_main_default_model_for_opencode_and_go(self):
         import sys
@@ -2690,11 +2969,11 @@ class TestOpenCodeProvider(unittest.TestCase):
                               "opencode": {"list_cost": 0.0042, "allowance": 0.0012}},
                 }).encode()
 
-        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._OPENCODE_KEY_IDX
+        saved_keys, saved_idx = te.OPENCODE_KEYS[:], te._KEY_IDX["OPENCODE"]
         saved_usage = dict(te.USAGE)
         saved_open = te.urllib.request.urlopen
         te.OPENCODE_KEYS[:] = ["oc_sk_test"]
-        te._OPENCODE_KEY_IDX = 0
+        te._KEY_IDX["OPENCODE"] = 0
         for k in te.USAGE:
             te.USAGE[k] = 0 if k != "cost" else 0.0
         te.urllib.request.urlopen = lambda req, timeout=0: Resp()
@@ -2705,7 +2984,7 @@ class TestOpenCodeProvider(unittest.TestCase):
         finally:
             te.urllib.request.urlopen = saved_open
             te.OPENCODE_KEYS[:] = saved_keys
-            te._OPENCODE_KEY_IDX = saved_idx
+            te._KEY_IDX["OPENCODE"] = saved_idx
             te.USAGE.update(saved_usage)
         self.assertEqual(usage["cost"], 0.0)
         self.assertAlmostEqual(usage["list_cost"], 0.0042)
@@ -2933,7 +3212,7 @@ class TestRetryHelper(unittest.TestCase):
             with mock.patch.object(te.time, "sleep"):
                 return te._chat_with_retry(
                     "Test", "https://example.invalid/chat", ["key"],
-                    lambda: "key", lambda: None, lambda: {"model": "m"},
+                    lambda: "key", lambda: {"model": "m"},
                     lambda key: {"Authorization": "Bearer " + key}, 5, **kwargs)
         finally:
             te.urllib.request.urlopen = saved_open
@@ -2956,7 +3235,7 @@ class TestRetryHelper(unittest.TestCase):
             try:
                 self.assertEqual(te._chat_with_retry(
                     "Test", "https://example.invalid/chat", ["key"],
-                    lambda: "key", lambda: None, lambda: {"model": "m"},
+                    lambda: "key", lambda: {"model": "m"},
                     lambda key: {"Authorization": "Bearer " + key}, 5,
                     retry_default=7.0), "ok")
             finally:
@@ -2972,6 +3251,25 @@ class TestRetryHelper(unittest.TestCase):
             self._call(urlopen)
         self.assertIn("(quota)", str(cm.exception))
 
+    def test_quota_on_one_key_moves_on_to_the_next(self):
+        used = []
+        pool = iter(["k1", "k2", "k1", "k2"])
+
+        def urlopen(req, timeout=0):
+            used.append(req.get_header("Authorization"))
+            if used[-1] == "Bearer k1":
+                raise self._http_error(429, "daily quota exceeded")
+            return self._Resp({"choices": [{"message": {"content": "ok"}}]})
+
+        with mock.patch.object(te.urllib.request, "urlopen", urlopen), \
+                mock.patch.object(te.time, "sleep"):
+            self.assertEqual(te._chat_with_retry(
+                "Test", "https://example.invalid/chat", ["k1", "k2"],
+                lambda: next(pool), lambda: {"model": "m"},
+                lambda key: {"Authorization": "Bearer " + key}, 5,
+                quota_markers=("quota",)), "ok")
+        self.assertEqual(used, ["Bearer k1", "Bearer k2"])
+
     def test_5xx_backend_error_and_urlerror(self):
         def urlopen(req, timeout=0):
             raise self._http_error(503, "down")
@@ -2983,6 +3281,45 @@ class TestRetryHelper(unittest.TestCase):
             raise te.urllib.error.URLError("no route")
         with self.assertRaises(te.ServerError):
             self._call(no_net)
+
+        def slow(req, timeout=0):
+            raise TimeoutError("read timed out")    # urlopen does not wrap this one
+        with self.assertRaises(te.ServerError):
+            self._call(slow)
+
+
+class TestKeyRotation(unittest.TestCase):
+    def test_parallel_calls_never_share_a_key(self):
+        """Two threads used to read the same key before either one rotated."""
+        seen = []
+
+        def urlopen(req, timeout=0):
+            seen.append(req.get_header("Authorization"))
+            both_picked.wait(timeout=5)
+            return io.BytesIO(b'{"choices": [{"message": {"content": "ok"}}]}')
+
+        both_picked = threading.Barrier(2)
+
+        with mock.patch.object(te, "OPENROUTER_KEYS", ["k1", "k2"]), \
+                mock.patch.dict(te._KEY_IDX, OPENROUTER=0), \
+                mock.patch.object(te.urllib.request, "urlopen", urlopen):
+            threads = [threading.Thread(target=te._translate_openrouter,
+                                        args=("m", "s", "u", 0.1, 10, 5)) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(sorted(seen), ["Bearer k1", "Bearer k2"])
+
+    def test_batch_polls_with_the_key_that_submitted(self):
+        with mock.patch.object(te, "OPENROUTER_KEYS", ["k1", "k2"]), \
+                mock.patch.dict(te._KEY_IDX, OPENROUTER=1), \
+                mock.patch.object(te.urllib.request, "urlopen",
+                                  side_effect=lambda *a, **k: io.BytesIO(b"{}")) as opened:
+            te._batch_call("POST", "https://example.invalid", {})
+            te._batch_call("GET", "https://example.invalid")
+        self.assertEqual({c.args[0].get_header("Authorization") for c in opened.call_args_list},
+                         {"Bearer k2"})
 
 
 class TestEnvKeys(unittest.TestCase):

@@ -20,6 +20,7 @@ Phụ thuộc (cài 1 lần):
 """
 
 import argparse
+import collections
 import html
 import os
 import re
@@ -164,23 +165,25 @@ def extract_pages(pdf_path: str) -> list:
 def strip_repeated_lines(pages: list) -> list:
     """Loại bỏ dòng lặp lại (đầu trang / chân trang) xuất hiện ở hầu hết các trang.
 
-    Dòng nội dung thật hiếm khi lặp lại nguyên văn trên nhiều trang,
-    còn tiêu đề chạy ("Tluc <tên sách> <số trang>") thì lặp ở mọi trang.
+    Chỉ xét 2 dòng đầu và 2 dòng cuối mỗi trang: chương ngắn có ngưỡng 2 trang,
+    nên câu thoại ngắn hay "* * *" giữa trang rất dễ trùng và bị xóa nhầm.
     """
-    counts: dict = {}
-    for text in pages:
-        for line in set(text.splitlines()):
-            if not line.strip():
-                continue
-            counts[line] = counts.get(line, 0) + 1
+    def edge_rows(lines: list) -> set:
+        rows = [i for i, ln in enumerate(lines) if ln.strip()]
+        return set(rows[:2] + rows[-2:])
+
+    split = [text.splitlines() for text in pages]
+    edges = [edge_rows(lines) for lines in split]
+    counts = collections.Counter(
+        ln for lines, rows in zip(split, edges) for ln in {lines[i] for i in rows})
     threshold = max(2, int(len(pages) * 0.3))
     repeated = {line for line, n in counts.items() if n >= threshold}
     if not repeated:
         return pages
     # Giữ nguyên số phần tử (trang chỉ có header thành "") để bookmark không lệch.
     return [
-        "\n".join(ln for ln in text.splitlines() if ln not in repeated)
-        for text in pages
+        "\n".join(ln for i, ln in enumerate(lines) if i not in rows or ln not in repeated)
+        for lines, rows in zip(split, edges)
     ]
 
 
@@ -193,6 +196,7 @@ def split_by_toc(toc: list, pages: list) -> list:
     starts = [(name, max(0, page_no - 1)) for level, name, page_no in toc if level == 1]
     if not starts:
         return []
+    starts.sort(key=lambda s: s[1])
     chapters = []
     if any(pages[:starts[0][1]]):
         chapters.append(("Mở đầu", pages[:starts[0][1]]))
@@ -480,7 +484,7 @@ def convert_batch(directory: str, out_path: str, sort_date: bool, cover: bool) -
     print(f"Đã tạo: {out_path} ({len(chapters)} chương)")
 
 
-def convert_each(directory: str, series: str, cover: bool) -> None:
+def convert_each(directory: str, series: str, sort_date: bool, cover: bool) -> None:
     """Mỗi PDF thành 1 EPUB riêng, tên "{series} {label} - {tên chương}.epub".
 
     Số chương và tên chương lấy từ metadata PDF gốc (có dấu tiếng Việt
@@ -491,6 +495,8 @@ def convert_each(directory: str, series: str, cover: bool) -> None:
     pdfs = list_pdfs(directory)
     if not pdfs:
         sys.exit(f"LỖI: Không tìm thấy file PDF nào trong '{directory}'.")
+    if sort_date:
+        pdfs.sort(key=os.path.getmtime)
 
     stems_nfc = [
         unicodedata.normalize("NFC", os.path.splitext(os.path.basename(p))[0]) for p in pdfs
@@ -553,7 +559,7 @@ def main() -> None:
 
     if os.path.isdir(args.input):
         if args.each:
-            convert_each(args.input, args.series, not args.no_cover)
+            convert_each(args.input, args.series, args.sort_date, not args.no_cover)
         else:
             if not args.out:
                 sys.exit("LỖI: Khi chuyển cả thư mục, cần chỉ định -o <file.epub>.")

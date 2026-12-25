@@ -70,7 +70,7 @@ Luôn đúng, kể cả khi không mở file nào ở trên:
   JA/ZH). Block quá lớn bị cắt tại ranh giới câu, không giữa câu. Chunk cũng
   đóng tại `<hr>` / dòng `* * *` (scene divider) để cảnh/POV mới không chung request.
 - JSON round-trip gọn: gửi `{"b":["text",...], "ctx":"..."}` (ctx optional),
-  nhận `{"t":[...]}` (vẫn đọc `translations`/`blocks` và list dict cho tương
+  nhận `{"t":[...]}` (vẫn đọc `translations` và list dict cho tương
   thích). Mảng song song giữ block không bị merge/drop; parse lỗi → fallback dịch
   từng block bằng prompt thường. **System prompt phải ổn định** (rules + static
   cast + instructions); memory, glossary lọc theo chunk, anchors, cast/POV động

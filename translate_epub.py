@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Batch-translate EPUB novels (English/Japanese/Chinese -> Vietnamese).
 
-Reads an EPUB, extracts chapter text, translates it via OpenRouter or the
-official DeepSeek API, and writes a new EPUB preserving the original
+Reads an EPUB, extracts chapter text, translates it via OpenRouter, the official
+DeepSeek API or OpenCode, and writes a new EPUB preserving the original
 structure: images, CSS, fonts and inline text formatting
 (italic/bold/underline/sup/sub) are kept.
 
@@ -40,6 +40,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import unquote
 
 from bs4 import BeautifulSoup, NavigableString
+from bs4.element import CData, PreformattedString
 
 DEFAULT_PROVIDER = "openrouter"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -109,8 +110,8 @@ def _account_usage(usage, count: int = 1) -> None:
         cache_read = oc["tokens"].get("cache_read")
         if isinstance(cache_read, (int, float)):
             cached = float(cache_read)
-    input_t = num("prompt_tokens", "input_tokens", "prompt_eval_count")
-    output_t = num("completion_tokens", "output_tokens", "eval_count")
+    input_t = num("prompt_tokens", "input_tokens")
+    output_t = num("completion_tokens", "output_tokens")
     cost = num("cost")
     list_cost = num("list_cost")
     allowance = num("allowance")
@@ -152,16 +153,15 @@ def usage_summary() -> str:
 # measured). Override via --or-provider, disable via --no-or-lock.
 OPENROUTER_PROVIDER = "StreamLake"
 OPENROUTER_LOCK = {"provider": OPENROUTER_PROVIDER, "enabled": True}
-# Extra sampling params for both cloud backends (chosen setup: temperature 0.38
+# Extra sampling params for OpenRouter and DeepSeek (chosen setup: temperature 0.38
 # is the CLI default; these keep output consistent for long translation runs).
 SAMPLE_PARAMS = {"top_p": 0.88, "frequency_penalty": 0.05,
                  "presence_penalty": 0.0}
 ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 
 # Reading-comfort CSS appended to every stylesheet of the output EPUB (unless
-# --no-relax-css): block
-# spacing between paragraphs, no first-line indent, relaxed line-height, soft
-# side margins. Appended AFTER the publisher CSS so equal-specificity rules win
+# --no-relax-css): block spacing between paragraphs, no first-line indent,
+# relaxed line-height, soft side margins. Appended AFTER the publisher CSS so equal-specificity rules win
 # in cascade; class-based rules (e.g. .section-marking, .noindent) still win.
 # Marker text is frozen: changing it would re-append the CSS to EPUBs already relaxed.
 READING_CSS_MARKER = "/* ---- reading-layout (anoseka) ---- */"
@@ -231,73 +231,32 @@ def _collect_env_keys(prefix: str) -> list:
 
 
 OPENROUTER_KEYS = _collect_env_keys("OPENROUTER_API_KEY")
-_OPENROUTER_KEY_IDX = 0
 DEEPSEEK_KEYS = _collect_env_keys("DEEPSEEK_API_KEY")
-_DEEPSEEK_KEY_IDX = 0
 OPENCODE_KEYS = _collect_env_keys("OPENCODE_API_KEY")
-_OPENCODE_KEY_IDX = 0
 
-# --parallel translates chapters in threads; key selection/rotation is shared
-# global state, so it must be atomic to avoid two threads using the same key.
+_KEY_HELP = {
+    "OPENROUTER": "Add it to .env as OPENROUTER_API_KEY=... "
+                  "(get one at https://openrouter.ai/settings/keys)",
+    "DEEPSEEK": "Add it to .env as DEEPSEEK_API_KEY=... "
+                "(get one at https://platform.deepseek.com/api_keys)",
+    "OPENCODE": "Create a Console personal or "
+                "service-account API key at https://opencode.ai/console "
+                "(oc_sk_...) and add OPENCODE_API_KEY=... to .env",
+}
+_KEY_IDX = dict.fromkeys(_KEY_HELP, 0)
+# --parallel translates chapters in threads: picking a key and moving to the next
+# one must be a single step, or two threads get the same key.
 _KEY_LOCK = threading.Lock()
 
 
-def _openrouter_key() -> str:
-    global _OPENROUTER_KEY_IDX
+def _api_key(name: str, keys: list, rotate: bool = True) -> str:
+    if not keys:
+        raise RuntimeError(f"{name}_API_KEY is not set. {_KEY_HELP[name]}")
     with _KEY_LOCK:
-        if not OPENROUTER_KEYS:
-            raise RuntimeError(
-                "OPENROUTER_API_KEY is not set. Add it to .env as OPENROUTER_API_KEY=... "
-                "(get one at https://openrouter.ai/settings/keys)"
-            )
-        if _OPENROUTER_KEY_IDX >= len(OPENROUTER_KEYS):
-            _OPENROUTER_KEY_IDX = 0
-        return OPENROUTER_KEYS[_OPENROUTER_KEY_IDX]
-
-
-def _rotate_openrouter_key() -> None:
-    global _OPENROUTER_KEY_IDX
-    with _KEY_LOCK:
-        _OPENROUTER_KEY_IDX += 1
-
-
-def _deepseek_key() -> str:
-    global _DEEPSEEK_KEY_IDX
-    with _KEY_LOCK:
-        if not DEEPSEEK_KEYS:
-            raise RuntimeError(
-                "DEEPSEEK_API_KEY is not set. Add it to .env as DEEPSEEK_API_KEY=... "
-                "(get one at https://platform.deepseek.com/api_keys)"
-            )
-        if _DEEPSEEK_KEY_IDX >= len(DEEPSEEK_KEYS):
-            _DEEPSEEK_KEY_IDX = 0
-        return DEEPSEEK_KEYS[_DEEPSEEK_KEY_IDX]
-
-
-def _rotate_deepseek_key() -> None:
-    global _DEEPSEEK_KEY_IDX
-    with _KEY_LOCK:
-        _DEEPSEEK_KEY_IDX += 1
-
-
-def _opencode_key() -> str:
-    global _OPENCODE_KEY_IDX
-    with _KEY_LOCK:
-        if not OPENCODE_KEYS:
-            raise RuntimeError(
-                "OPENCODE_API_KEY is not set. Create a Console personal or "
-                "service-account API key at https://opencode.ai/console "
-                "(oc_sk_...) and add OPENCODE_API_KEY=... to .env"
-            )
-        if _OPENCODE_KEY_IDX >= len(OPENCODE_KEYS):
-            _OPENCODE_KEY_IDX = 0
-        return OPENCODE_KEYS[_OPENCODE_KEY_IDX]
-
-
-def _rotate_opencode_key() -> None:
-    global _OPENCODE_KEY_IDX
-    with _KEY_LOCK:
-        _OPENCODE_KEY_IDX += 1
+        key = keys[_KEY_IDX[name] % len(keys)]
+        if rotate:
+            _KEY_IDX[name] += 1
+    return key
 
 INLINE_TAGS = ("a", "i", "em", "b", "strong", "u", "sup", "sub", "ruby", "rt", "rp", "span", "code")
 KEEP_ATTRS = {
@@ -407,7 +366,6 @@ def read_epub(path: str) -> dict:
 
 def _replace_retry(src: str, dst: str) -> None:
     """os.replace with retries for transient Windows file locks (AV/indexer)."""
-    last = None
     for attempt in range(8):
         try:
             os.replace(src, dst)
@@ -420,10 +378,7 @@ def _replace_retry(src: str, dst: str) -> None:
             )
             if not transient or attempt == 7:
                 raise
-            last = e
             time.sleep(0.05 * (attempt + 1))
-    if last is not None:
-        raise last
 
 
 def _fsync_dir(folder: str) -> None:
@@ -948,14 +903,14 @@ def strip_publisher(book: dict, changed: dict, keywords: tuple = DEFAULT_STRIP_K
             continue
         try:
             nroot = ET.fromstring(book["entries"][name])
-            nav_map = nroot.find(f"{{{NCX_NS}}}navMap")
-            if nav_map is None:
-                continue
-            base_dir = os.path.dirname(opf_name)
-            for point in list(nav_map.findall(f"{{{NCX_NS}}}navPoint")):
-                content = point.find(f"{{{NCX_NS}}}content")
-                if content is not None and resolve_href(base_dir, content.get("src") or "") in target_set:
-                    nav_map.remove(point)
+            base_dir = os.path.dirname(name)
+            # Innermost first, so chapters nested under a stripped page move up.
+            for parent in reversed(list(nroot.iter())):
+                for point in parent.findall(f"{{{NCX_NS}}}navPoint"):
+                    content = point.find(f"{{{NCX_NS}}}content")
+                    if content is not None and resolve_href(base_dir, content.get("src") or "") in target_set:
+                        at = list(parent).index(point)
+                        parent[at:at + 1] = point.findall(f"{{{NCX_NS}}}navPoint")
             book["entries"][name] = ET.tostring(nroot, encoding="utf-8", xml_declaration=True)
         except Exception:
             pass
@@ -1007,7 +962,11 @@ def strip_publisher(book: dict, changed: dict, keywords: tuple = DEFAULT_STRIP_K
                 if not href or resolve_href(doc_dir, href) not in target_set:
                     continue
                 if nav is not None and a.find_parent("nav") is nav:
-                    (a.find_parent("li") or a).decompose()
+                    li = a.find_parent("li") or a
+                    if li.find("ol"):  # EPUB3 heading without a link
+                        a.name, a.attrs = "span", {}
+                    else:
+                        li.decompose()
                 else:
                     a.unwrap()
                 modified = True
@@ -1062,6 +1021,11 @@ _CONTAINER_TAGS = ("body", "section", "article", "aside", "header", "footer",
 _SKIP_TAGS = ("script", "style", "template", "head", "title", "meta", "link")
 
 
+def _is_hidden(node) -> bool:
+    """Comments and processing instructions are str nodes too, but not prose."""
+    return isinstance(node, PreformattedString) and not isinstance(node, CData)
+
+
 def _wrap_orphan_text(soup: BeautifulSoup) -> None:
     """Wrap bare text runs of a layout container into <p> blocks.
 
@@ -1096,7 +1060,7 @@ def _wrap_orphan_text(soup: BeautifulSoup) -> None:
             runs.append(run)
         for run in runs:
             if not "".join(c if isinstance(c, str) else c.get_text()
-                           for c in run).strip():
+                           for c in run if not _is_hidden(c)).strip():
                 continue
             p = soup.new_tag("p")
             run[0].insert_before(p)
@@ -1120,7 +1084,12 @@ def iter_blocks(soup: BeautifulSoup):
         if any(id(a) in covered for a in tag.parents):
             continue
         if tag.find(BLOCK_TAGS) and not any(
-                isinstance(c, str) and c.strip() for c in tag.contents):
+                isinstance(c, str) and not _is_hidden(c) and c.strip() for c in tag.contents):
+            # Its label may sit in an inline tag (nested TOC: li > a + ol); yield
+            # that tag alone so the nested list keeps its structure.
+            for child in tag.find_all(INLINE_TAGS, recursive=False):
+                if child.get_text().strip() and not child.find(BLOCK_TAGS + ("div",)):
+                    yield child
             continue
         if tag.get_text(" ", strip=False).strip():
             covered.add(id(tag))
@@ -1152,6 +1121,9 @@ def strip_furigana(html_or_soup):
         tag.decompose()
     for tag in soup.find_all("ruby"):
         tag.unwrap()
+    # Per-kanji ruby leaves "佐" and "藤" as separate strings; get_text(" ") would
+    # read "佐 藤" and no glossary/anchor term would match.
+    soup.smooth()
     return soup
 
 
@@ -1173,7 +1145,7 @@ def protect_node(node, table: dict) -> str:
     verbatim; everything else keeps its text but loses the tag.
     """
     if isinstance(node, str):
-        return node
+        return "" if _is_hidden(node) else node
     name = node.name.lower()
     if name in ATOMIC_TAGS:
         idx = len(table)
@@ -1206,7 +1178,7 @@ def protect_inline(inner_html: str, table: dict | None = None) -> tuple[str, boo
     collision = SENTINEL in inner_html or SENTINEL_CLOSE in inner_html
     if collision:
         for node in soup.find_all(string=True):
-            if SENTINEL in node or SENTINEL_CLOSE in node:
+            if not _is_hidden(node) and (SENTINEL in node or SENTINEL_CLOSE in node):
                 node.replace_with(node.replace(SENTINEL, _LIT_OPEN)
                                      .replace(SENTINEL_CLOSE, _LIT_CLOSE))
     if table is None:
@@ -1271,15 +1243,14 @@ def _splice_placeholders(node, table: dict) -> None:
         if isinstance(child, str):
             if "\ue000" not in child:
                 continue
-            parts = _PLACE_HOLD.split(child)
-            child.extract()
-            for i, part in enumerate(parts):
+            for i, part in enumerate(_PLACE_HOLD.split(child)):
                 if i % 2:
                     orig = table.get(int(part))
                     if orig is not None:
-                        node.append(_copy_table_node(orig))
+                        child.insert_before(_copy_table_node(orig))
                 elif part:
-                    node.append(NavigableString(part))
+                    child.insert_before(NavigableString(part))
+            child.extract()
         else:
             _splice_placeholders(child, table)
 
@@ -1302,6 +1273,12 @@ def _mask_source_markers(text: str) -> str:
     return _SOURCE_MARKER_RE.sub(lambda m: "(" + m.group(1) + ":", text)
 
 
+# "<Level Up>" or "<B> rank" in a novel is prose: only a "<" that opens or closes
+# a real lowercase tag may reach the HTML parser, which would drop the rest.
+_LITERAL_LT_RE = re.compile(r"<(?!/?(?:%s)(?:\s[^<>]*=[^<>]*)?\s*/?>)" % "|".join(
+    INLINE_TAGS + ATOMIC_TAGS + BLOCK_TAGS + _CONTAINER_TAGS))
+
+
 def rewrite_block(block, translated: str, table: dict) -> None:
     """Replace a block's children with its translation.
 
@@ -1319,7 +1296,7 @@ def rewrite_block(block, translated: str, table: dict) -> None:
         # Broken token balance: keep the text, drop the formatting.
         html = re.sub(r"\[\[/?[a-z]+[^\]]*\]\]", "", translated).replace("[[", "").replace("]]", "")
     html = html.replace(_LIT_OPEN, "[[").replace(_LIT_CLOSE, "]]")
-    for child in sanitize_inner(html):
+    for child in sanitize_inner(_LITERAL_LT_RE.sub("&lt;", html)):
         block.append(child)
     _splice_placeholders(block, table)
     # The model dropped a placeholder: keep the image/line break at the end of
@@ -1418,7 +1395,8 @@ def _split_tag_parts(tag, soup, max_chars: int, max_words: int) -> list:
 
     for child in list(tag.children):
         if isinstance(child, str):
-            add_text(child)
+            if not _is_hidden(child):
+                add_text(child)
             continue
         child_text = child.get_text(" ", strip=False)
         child_len = len(child_text)
@@ -1453,7 +1431,19 @@ def _split_block(block, soup, max_chars: int, max_words: int) -> list:
     parts = _split_tag_parts(block, soup, max_chars, max_words)
     block.insert_after(*parts)
     block.decompose()
+    for part in parts[1:]:
+        part.split_from = parts[0]
     return parts
+
+
+def _rejoin_split_blocks(soup) -> None:
+    """Undo _split_block once every part is translated."""
+    for part in soup.find_all(True):
+        first = part.__dict__.get("split_from")
+        if first is not None:
+            first.append(" ")
+            first.extend(list(part.contents))
+            part.decompose()
 
 
 _SCENE_BREAK_RE = re.compile(
@@ -1585,19 +1575,18 @@ def _deepseek_payload(model: str, system: str, user: str, temperature: float,
     return payload
 
 
-def _chat_with_retry(label, url, keys, get_key, rotate_key, make_payload, make_headers,
-                     timeout, *, delay=0.0, retry_default=10.0, quota_markers=(),
+def _chat_with_retry(label, url, keys, get_key, make_payload, make_headers, timeout, *, delay=0.0, retry_default=10.0, quota_markers=(),
                      quota_note="", backend_codes=(500, 502, 503), outer_wait=2.0,
                      http_hook=None) -> str:
     """Shared key-rotation/retry loop for OpenAI-compat chat providers."""
     last_err = None
     nkeys = max(1, len(keys))
     for _ in range(3):
+        out_of_quota = 0
         for _ in range(nkeys):
             if delay:
                 time.sleep(delay)
             key = get_key()
-            rotate_key()
             payload = make_payload()
             req = urllib.request.Request(
                 url, data=json.dumps(payload).encode(), headers=make_headers(key))
@@ -1616,7 +1605,9 @@ def _chat_with_retry(label, url, keys, get_key, rotate_key, make_payload, make_h
                     last_err = BackendRequest(f"{label} rate limit (429): {err_msg[:200]}")
                     low = err_msg.lower()
                     if quota_markers and any(m in low for m in quota_markers):
-                        raise BackendRequest(last_err.args[0] + quota_note)
+                        last_err = BackendRequest(last_err.args[0] + quota_note)
+                        out_of_quota += 1
+                        continue
                     retry_header = e.headers.get("Retry-After") if getattr(e, "headers", None) else None
                     retry_sec = retry_default
                     if retry_header:
@@ -1632,8 +1623,10 @@ def _chat_with_retry(label, url, keys, get_key, rotate_key, make_payload, make_h
                 if hook_msg:
                     raise RuntimeError(hook_msg) from e
                 raise RuntimeError(f"{label} HTTP {e.code}: {err_msg or body[:300]}") from e
-            except urllib.error.URLError as e:
+            except OSError as e:  # URLError, plus read timeouts/resets urlopen leaves raw
                 raise ServerError(str(e)) from e
+        if out_of_quota == nkeys:
+            break
         time.sleep(outer_wait)
     raise last_err if last_err is not None else BackendRequest(f"{label}: all keys failed")
 
@@ -1643,7 +1636,7 @@ def _translate_deepseek(model: str, system: str, user: str, temperature: float,
                         delay: float = 0.0) -> str:
     """Call DeepSeek official API (https://api.deepseek.com)."""
     return _chat_with_retry(
-        "DeepSeek", DEEPSEEK_URL, DEEPSEEK_KEYS, _deepseek_key, _rotate_deepseek_key,
+        "DeepSeek", DEEPSEEK_URL, DEEPSEEK_KEYS, lambda: _api_key("DEEPSEEK", DEEPSEEK_KEYS),
         lambda: _deepseek_payload(model, system, user, temperature, max_tokens, json_mode),
         lambda key: {
             "Content-Type": "application/json",
@@ -1701,7 +1694,7 @@ def _translate_opencode(model: str, system: str, user: str, temperature: float,
         return None
 
     return _chat_with_retry(
-        "OpenCode", url, OPENCODE_KEYS, _opencode_key, _rotate_opencode_key,
+        "OpenCode", url, OPENCODE_KEYS, lambda: _api_key("OPENCODE", OPENCODE_KEYS),
         lambda: _opencode_payload(model, system, user, temperature, max_tokens, json_mode),
         _opencode_headers, timeout, delay=delay, retry_default=30.0,
         quota_markers=("per day", "quota"), quota_note=" (quota/rate limit)",
@@ -1758,8 +1751,8 @@ def _translate_openrouter(model: str, system: str, user: str, temperature: float
     surfaced instead of silently degrading.
     """
     return _chat_with_retry(
-        "OpenRouter", OPENROUTER_URL, OPENROUTER_KEYS, _openrouter_key,
-        _rotate_openrouter_key,
+        "OpenRouter", OPENROUTER_URL, OPENROUTER_KEYS,
+        lambda: _api_key("OPENROUTER", OPENROUTER_KEYS),
         lambda: _openrouter_payload(model, system, user, temperature, max_tokens, json_mode),
         _openrouter_headers, timeout, delay=delay, retry_default=60.0,
         quota_markers=("per day",), quota_note=" (daily quota exhausted)",
@@ -1875,7 +1868,7 @@ def format_anchors(anchors: list) -> str:
 
 
 def anchor_status(anchor: dict, src_text: str, dst_text: str) -> str:
-    """confirmed / partial / missing / not_checked for one anchor."""
+    """confirmed / partial / drifted / missing / not_checked for one anchor."""
     if not _anchor_source_present(anchor["source"], src_text):
         return "not_checked"
     target = anchor["target"]
@@ -1890,15 +1883,6 @@ def anchor_status(anchor: dict, src_text: str, dst_text: str) -> str:
         if overlap > 0:
             return "drifted"
     return "missing"
-
-
-def check_verbatim_anchors(anchors: list, src_text: str, dst_text: str) -> list:
-    out = []
-    for a in anchors:
-        status = anchor_status(a, src_text, dst_text)
-        if status != "not_checked":
-            out.append({**a, "status": status})
-    return out
 
 
 def system_prompt(src: str, dst: str, glossary: str, cast: str, json_mode: bool,
@@ -1965,6 +1949,14 @@ def system_prompt(src: str, dst: str, glossary: str, cast: str, json_mode: bool,
     return base
 
 
+def _strip_fence(text: str) -> str:
+    """Drop the ```json fence some models wrap around an answer."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n?", "", text).rstrip("`\n ")
+    return text
+
+
 def parse_chunk_answer(resp: str, sources: list) -> list | None:
     """Parse one chunk answer into a translation per source, or None.
 
@@ -1974,12 +1966,8 @@ def parse_chunk_answer(resp: str, sources: list) -> list | None:
     """
     if not isinstance(resp, str):
         return None
-    # Some models (e.g. deepseek-v3.2) wrap JSON answers in a ```json code
-    # fence; strip it or json.loads fails at the first backtick.
-    if resp.startswith("```"):
-        resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
     try:
-        parsed = json.loads(resp)
+        parsed = json.loads(_strip_fence(resp))
     except Exception:
         return None
     if not isinstance(parsed, dict):
@@ -2068,7 +2056,6 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
     """
     user = chunk_user_payload(sources, context)
     last_err = None
-    opencode_kw = {"opencode_delay": opencode_delay} if is_opencode_provider(provider) else {}
 
     for attempt in range(retries + 1):
         try:
@@ -2078,10 +2065,10 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
                              provider=provider,
                              openrouter_delay=openrouter_delay,
                              deepseek_delay=deepseek_delay,
-                             **opencode_kw)
+                             opencode_delay=opencode_delay)
             items = parse_chunk_answer(resp, sources)
             if items is not None:
-                return items
+                return strip_copied_context(items, context)
             last_err = ValueError(f"bad JSON shape: {resp[:120]!r}")
         except Exception as e:
             last_err = e
@@ -2100,14 +2087,12 @@ def translate_chunk(model, system, fallback_system, sources, temperature, max_to
                      "into the output):\n" + context)
     out = []
     for s in sources:
-        resp = translate(model=model, system=fb_system, user=s,
-                         temperature=temperature, max_tokens=max_tokens,
-                         timeout=timeout, provider=provider,
-                         openrouter_delay=openrouter_delay,
-                         deepseek_delay=deepseek_delay,
-                         **opencode_kw).strip()
-        if resp.startswith("```"):
-            resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
+        resp = _strip_fence(translate(model=model, system=fb_system, user=s,
+                                      temperature=temperature, max_tokens=max_tokens,
+                                      timeout=timeout, provider=provider,
+                                      openrouter_delay=openrouter_delay,
+                                      deepseek_delay=deepseek_delay,
+                                      opencode_delay=opencode_delay))
         if not resp:
             raise BackendRequest(f"{provider}: empty answer for block")
         out.append(strip_copied_context([resp], context)[0])
@@ -2325,7 +2310,7 @@ def _prepare_document(book, doc_name, args, glossary_text, cast_text, cast_hint,
         chunk_hint = _hint_for_chunk(cast_hint, chunk_src_text) if cast_hint else ""
         for b in chunk:
             table = {}
-            text, _ok = protect_inline("".join(str(c) for c in b.contents), table)
+            text, _ok = protect_inline(b.decode_contents(), table)
             # The context tail is re-injected into the prompt, so it must not
             # carry sentinel/placeholder brackets: a stray ']' would cut the
             # marker-strip regex short and leak the tail into the translation.
@@ -2430,6 +2415,7 @@ def _read_cache_html(path: str):
 def finish_document(soup, args, system, fallback_system, cache_path, cache_write: bool = True,
                     glossary_text: str = "") -> str:
     """Translate image alt/title captions, serialize and cache the document."""
+    _rejoin_split_blocks(soup)
     translate_img_attrs(soup, args.model, system, fallback_system, args.temperature,
                         args.max_tokens, args.timeout, args.retries,
                         getattr(args, "provider", DEFAULT_PROVIDER),
@@ -2479,7 +2465,6 @@ def translate_document(book, doc_name, args, glossary_text, cast_text, cast_hint
             context=ctx,
             opencode_delay=getattr(args, "opencode_delay", 0.0),
         )
-        translations = strip_copied_context(translations, ctx)
         apply_translations(chunk, tables, translations)
         prev_translated_tail = _plain_tail_from_translations(translations)
     return finish_document(soup, args, system, fallback_system, cache_path,
@@ -2543,14 +2528,11 @@ def qa_review_document(src_text: str, dst_text: str, glossary: str, cast: str,
         user += "\n\nCAST:\n" + cast
     if instructions:
         user += "\n\nINSTRUCTIONS:\n" + instructions
-    opencode_kw = {"opencode_delay": opencode_delay} if is_opencode_provider(provider) else {}
     resp = translate(model, QA_SYSTEM_PROMPT, user, 0.1, min(max_tokens, 8000),
                      timeout, json_mode=True,
                      provider=provider, openrouter_delay=openrouter_delay,
-                     deepseek_delay=deepseek_delay, **opencode_kw)
-    if resp.startswith("```"):
-        resp = re.sub(r"^```[a-zA-Z]*\n?", "", resp).rstrip("`\n ")
-    return resp.strip()
+                     deepseek_delay=deepseek_delay, opencode_delay=opencode_delay)
+    return _strip_fence(resp)
 
 
 QA_FIX_HEADER = (
@@ -2563,16 +2545,16 @@ QA_TERMS_FILE = "qa_terms.txt"
 _TERM_FINDING_TYPES = ("UNTRANSLATED", "GLOSSARY", "LEAK", "PRONOUN")
 
 
-def _qa_items(report: str) -> list:
+def _qa_items(report: str) -> list | None:
     """Findings of a QA report: {"errors": [...]} (json_object mode forces an
-    object) or a bare array from older reports; [] on anything else."""
+    object) or a bare array from older reports; None on anything else."""
     try:
         items = json.loads(report)
     except Exception:
-        return []
+        return None
     if isinstance(items, dict):
         items = items.get("errors")
-    return items if isinstance(items, list) else []
+    return items if isinstance(items, list) else None
 
 
 def _norm_evidence(text) -> str:
@@ -2613,6 +2595,26 @@ _VN_AI_ISM_PATTERNS = (
 )
 
 
+def _foreign_scripts(src_lang: str, dst_lang: str) -> list:
+    """Scripts that can only be untranslated residue in the target language (Han
+    for CJK sources or Vietnamese, where names must be romanized)."""
+    src, dst = src_lang.lower(), dst_lang.lower()
+    scripts = []
+    if dst != "ja":
+        scripts.append(("kana", _KANA_RE))
+    if dst != "ko":
+        scripts.append(("hangul", _HANGUL_RE))
+    if dst == "vi" or (src in ("ja", "zh") and dst not in ("ja", "zh")):
+        scripts.append(("han", _HAN_RE))
+    if dst == "vi" or (src == "ru" and dst != "ru"):
+        scripts.append(("cyrillic", _CYRILLIC_RE))
+    return scripts
+
+
+def _residual_script_labels(text: str, src_lang: str, dst_lang: str) -> list:
+    return [label for label, rx in _foreign_scripts(src_lang, dst_lang) if rx.search(text or "")]
+
+
 def _lint_finding(sev: str, typ: str, detail: str, src: str = "", dst: str = "") -> dict:
     return {
         "severity": sev,
@@ -2632,10 +2634,8 @@ def lint_chapter(src_html: str, dst_html: str, src_lang: str = "", dst_lang: str
     type, detail, src, dst) so the fix round can consume them, plus
     origin='lint'. Structural failures are HIGH; style/AI-ism hints are LOW.
     """
-    src_soup = BeautifulSoup(src_html or "", "html.parser")
-    dst_soup = BeautifulSoup(dst_html or "", "html.parser")
-    src_blocks = list(iter_blocks(src_soup))
-    dst_blocks = list(iter_blocks(dst_soup))
+    src_soup, src_blocks = _parse_chapter_blocks(src_html, src_lang)
+    dst_soup, dst_blocks = _parse_chapter_blocks(dst_html, src_lang)
     src_texts = [" ".join(b.get_text(" ", strip=False).split()) for b in src_blocks]
     dst_texts = [" ".join(b.get_text(" ", strip=False).split()) for b in dst_blocks]
     src_all = " ".join(t for t in src_texts if t)
@@ -2683,14 +2683,7 @@ def lint_chapter(src_html: str, dst_html: str, src_lang: str = "", dst_lang: str
             f"scene marker count {dst_scenes} != source {src_scenes}",
             first_src_quote(), first_dst_quote()))
 
-    # Residual source scripts in the target (kana/hangul/cyrillic always; Han
-    # for CJK sources or Vietnamese target where names must be romanized).
-    scripts = [("kana", _KANA_RE), ("hangul", _HANGUL_RE)]
-    if src_lang.lower() in ("ja", "zh") or dst_lang.lower() == "vi":
-        scripts.append(("han", _HAN_RE))
-    if src_lang.lower() == "ru" or dst_lang.lower() == "vi":
-        scripts.append(("cyrillic", _CYRILLIC_RE))
-    for label, rx in scripts:
+    for label, rx in _foreign_scripts(src_lang, dst_lang):
         hit_idx = next((i for i, t in enumerate(dst_texts) if rx.search(t)), None)
         if hit_idx is not None:
             src_q = src_texts[hit_idx] if hit_idx < len(src_texts) else first_src_quote()
@@ -2879,7 +2872,7 @@ def qa_high_errors(report: str, src_text: str | None = None,
     cite evidence that actually occurs in the chapter; fabricated quotes cannot
     trigger a paid fix round.
     """
-    items = [it for it in _qa_items(report)
+    items = [it for it in _qa_items(report) or []
              if isinstance(it, dict) and str(it.get("severity", "")).upper() == "HIGH"]
     if src_text is None and dst_text is None:
         return items
@@ -2915,7 +2908,7 @@ def write_qa_terms(cache_dir: str, doc: str, report: str) -> int:
     text, wrong terms). Deduplicated; the file is a review aid for a human, not
     a ready-to-use glossary. Returns the number of new lines written."""
     rows = []
-    for it in _qa_items(report):
+    for it in _qa_items(report) or []:
         if not isinstance(it, dict):
             continue
         if str(it.get("type", "")).upper() not in _TERM_FINDING_TYPES:
@@ -3187,11 +3180,8 @@ def _valid_memory_note(note, source_text: str):
 def parse_memory_response(resp: str, source_text: str) -> tuple[str | None, list]:
     if not isinstance(resp, str):
         return None, []
-    text = resp.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-zA-Z]*\n?", "", text).rstrip("`\n ")
     try:
-        payload = json.loads(text)
+        payload = json.loads(_strip_fence(resp))
     except ValueError:
         return None, []
     if not isinstance(payload, dict):
@@ -3217,8 +3207,6 @@ def extract_chapter_memory(source_text: str, dst_text: str, args) -> tuple[str |
     except (TypeError, ValueError):
         max_tokens = 4000
     provider = getattr(args, "provider", DEFAULT_PROVIDER)
-    opencode_kw = ({"opencode_delay": getattr(args, "opencode_delay", 0.0)}
-                   if is_opencode_provider(provider) else {})
     resp = translate(
         model=getattr(args, "qa_model", None) or args.model,
         system=MEMORY_SYSTEM_PROMPT, user=user, temperature=0.1,
@@ -3226,7 +3214,7 @@ def extract_chapter_memory(source_text: str, dst_text: str, args) -> tuple[str |
         json_mode=True, provider=provider,
         openrouter_delay=getattr(args, "openrouter_delay", 0.0),
         deepseek_delay=getattr(args, "deepseek_delay", 0.0),
-        **opencode_kw,
+        opencode_delay=getattr(args, "opencode_delay", 0.0),
     )
     return parse_memory_response(resp, source_text)
 
@@ -3791,6 +3779,9 @@ def main():
                 changed[doc] = new_html.encode("utf-8")
                 ok_docs += 1
     print(f"Translated {ok_docs}/{total} documents in {(time.time()-t0)/60:.1f} min.")
+    # Pages without text are never in `changed` either; only count real chapters.
+    failed = [doc for doc in book["spine"] if doc not in changed and _parse_chapter_blocks(
+        book["entries"].get(doc, b"").decode("utf-8", errors="replace"))[1]]
     if args.cache_dir and not args.no_cache and write_meta_allowed:
         write_cache_model(args.cache_dir, args.model)
         write_cache_meta(args.cache_dir, fingerprint, cache_payload)
@@ -3824,6 +3815,10 @@ def main():
     except Exception as e:
         print(f"ERROR writing output EPUB: {e}", file=sys.stderr)
         sys.exit(1)
+    if failed:
+        print(f"ERROR: {len(failed)} chapter(s) left untranslated, run again to retry: "
+              + ", ".join(failed), file=sys.stderr)
+        sys.exit(1)
 
 
 def translate_text(text, src, dst, model, temperature, max_tokens, timeout, glossary, cast, provider=DEFAULT_PROVIDER, openrouter_delay=0.0, deepseek_delay=0.0, instructions=None, opencode_delay=0.0):
@@ -3833,13 +3828,12 @@ def translate_text(text, src, dst, model, temperature, max_tokens, timeout, glos
         with open(cast, encoding="utf-8") as f:
             ct = "\n".join(parse_cast(f.read())[0])
     ins = _read_clean(instructions) if instructions else ""
-    opencode_kw = {"opencode_delay": opencode_delay} if is_opencode_provider(provider) else {}
     try:
         print(translate(model=model, system=system_prompt(src, dst, gl, ct, json_mode=False, instructions=ins),
                         user=text, temperature=temperature, max_tokens=max_tokens,
                         timeout=timeout, provider=provider,
                         openrouter_delay=openrouter_delay, deepseek_delay=deepseek_delay,
-                        **opencode_kw))
+                        opencode_delay=opencode_delay))
         return 0
     except (ServerError, BackendRequest, RuntimeError) as e:
         sys.stderr.write(f"Remote API failed: {e}\n")
@@ -3879,19 +3873,6 @@ def _token_plain(text: str) -> str:
 
 def _placeholder_ids(text: str) -> collections.Counter:
     return collections.Counter(int(i) for i in PLACEHOLDER_RE.findall(text or ""))
-
-
-def _residual_script_labels(text: str, src_lang: str, dst_lang: str) -> list:
-    labels = []
-    checks = [("kana", _KANA_RE), ("hangul", _HANGUL_RE)]
-    if src_lang.lower() in ("ja", "zh") or dst_lang.lower() == "vi":
-        checks.append(("han", _HAN_RE))
-    if src_lang.lower() == "ru" or dst_lang.lower() == "vi":
-        checks.append(("cyrillic", _CYRILLIC_RE))
-    for label, rx in checks:
-        if rx.search(text or ""):
-            labels.append(label)
-    return labels
 
 
 def _map_findings_to_blocks(findings: list, src_texts: list, dst_texts: list):
@@ -3969,9 +3950,10 @@ def _fix_candidate_valid(src_html: str, candidate: str):
         return False, "empty candidate"
     if _structure_signature(src_html) != _structure_signature(candidate):
         return False, "structure changed"
+    src_text = BeautifulSoup(src_html, "html.parser").get_text("\n")
     text = BeautifulSoup(candidate, "html.parser").get_text("\n")
     for needle in ("[[", "]]", "\ue000", "\ue001", "\ue002", "\ue003"):
-        if needle in text:
+        if text.count(needle) > src_text.count(needle):
             return False, "internal syntax leak"
     return True, ""
 
@@ -4013,7 +3995,7 @@ def _fix_chapter_blocks(book, doc, new_html, args, glossary_text, cast_text,
         return None, {"mapped": False, "reason": "fix selection exceeds chunk limit"}
     sources, tables, src_tokens, dst_tables = [], [], [], []
     for idx in selected:
-        src_inner = "".join(str(c) for c in src_blocks[idx].contents)
+        src_inner = src_blocks[idx].decode_contents()
         if _SOURCE_MARKER_RE.search(src_inner):
             # marker masking uses extra placeholder ids; let the whole-chapter
             # path handle this rare case so tables stay aligned.
@@ -4021,8 +4003,7 @@ def _fix_chapter_blocks(book, doc, new_html, args, glossary_text, cast_text,
         table = {}
         token_text, _ok = protect_inline(src_inner, table)
         dst_table = {}
-        dst_token_text, _dok = protect_inline(
-            "".join(str(c) for c in dst_blocks[idx].contents), dst_table)
+        dst_token_text, _dok = protect_inline(dst_blocks[idx].decode_contents(), dst_table)
         if _placeholder_ids(token_text) != _placeholder_ids(dst_token_text):
             return None, {"mapped": False, "reason": "placeholder layout differs"}
         sources.append(token_text)
@@ -4174,20 +4155,23 @@ def qa_and_fix_chapter(book, doc, new_html, args, glossary_text, cast_text, cast
             return new_html, "", None
         src_text = BeautifulSoup(src_html, "html.parser").get_text("\n")
         dst_text = BeautifulSoup(new_html, "html.parser").get_text("\n")
-        qa_opencode_kw = ({"opencode_delay": getattr(args, "opencode_delay", 0.0)}
-                          if is_opencode_provider(args.provider) else {})
         report = qa_review_document(
             src_text, dst_text, glossary_text, cast_text, instructions_text,
             args.qa_model or args.model,
             args.max_tokens, args.timeout,
             args.provider, getattr(args, "openrouter_delay", 0.0),
             getattr(args, "deepseek_delay", 0.0),
-            **qa_opencode_kw)
+            getattr(args, "opencode_delay", 0.0))
+        if _qa_items(report) is None:
+            # Saving it would mark the chapter as reviewed with 0 errors forever.
+            raise ValueError(f"QA answer has no error list: {report[:120]!r}")
         _atomic_write_text(qa_path_json, report + "\n")
         note = "QA written"
         if len(src_text) > QA_CHAR_CAP or len(dst_text) > QA_CHAR_CAP:
             note += f" ({QA_CHAR_CAP // 1000}K cap hit)"
         all_high = qa_high_errors(report)
+        if getattr(args, "src", "") in ("ja", "zh"):  # quotes leave the readings out
+            src_text += "\n" + strip_furigana(src_html).get_text("\n")
         verified_high = qa_high_errors(report, src_text, dst_text) if args.qa_fix else []
         unverified = len(all_high) - len(verified_high) if args.qa_fix else 0
         if unverified:
@@ -4328,8 +4312,7 @@ def polish_chapter(book, doc, new_html, args, glossary_text, cast_text,
             sources, tables, token_texts, old_plains, src_plains = [], [], [], [], []
             for idx in group:
                 dst_table = {}
-                dst_token, _ = protect_inline(
-                    "".join(str(c) for c in dst_blocks[idx].contents), dst_table)
+                dst_token, _ = protect_inline(dst_blocks[idx].decode_contents(), dst_table)
                 sources.append(dst_token)
                 tables.append(dst_table)
                 token_texts.append(dst_token)
@@ -4413,7 +4396,8 @@ def _batch_call(method: str, url: str, payload: dict | None = None, timeout: int
         req = urllib.request.Request(
             url, method=method,
             data=json.dumps(payload).encode() if payload is not None else None,
-            headers=_openrouter_headers(_openrouter_key()))
+            # A batch belongs to the key that submitted it: polling must not rotate.
+            headers=_openrouter_headers(_api_key("OPENROUTER", OPENROUTER_KEYS, rotate=False)))
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode())
@@ -4425,12 +4409,16 @@ def _batch_call(method: str, url: str, payload: dict | None = None, timeout: int
                 err_msg = ""
             last_err = BackendRequest(f"OpenRouter batch HTTP {e.code}: {err_msg or body[:300]}")
             if e.code == 429:
+                if method == "POST":
+                    _api_key("OPENROUTER", OPENROUTER_KEYS)  # advance to the next key
                 time.sleep(5 * (attempt + 1))
                 continue
+            if e.code >= 500 and method == "GET":
+                raise ServerError(str(last_err)) from e
             raise last_err from e
-        except urllib.error.URLError as e:
+        except OSError as e:
             raise ServerError(str(e)) from e
-    raise last_err if last_err is not None else BackendRequest("OpenRouter batch: all attempts failed")
+    raise ServerError(str(last_err)) if method == "GET" else last_err
 
 
 def batch_model_hint(model: str, err) -> None:
@@ -4458,7 +4446,12 @@ def batch_wait(batch_id: str, poll: int = 60, timeout: int = 86400) -> dict:
     """Poll a batch until it reaches a terminal status."""
     deadline = time.time() + timeout
     while True:
-        obj = _batch_call("GET", OPENROUTER_BATCH_URL + "/" + batch_id, None, 120)
+        try:
+            obj = _batch_call("GET", OPENROUTER_BATCH_URL + "/" + batch_id, None, 120)
+        except ServerError as e:
+            # The batch is already submitted and billed: keep polling until the deadline.
+            print(f"  [warn] batch {batch_id}: poll failed ({e}); retrying", file=sys.stderr)
+            obj = {"status": "unreachable"}
         counts = obj.get("request_counts") or {}
         print(f"  batch {batch_id}: {obj.get('status')} "
               f"({counts.get('completed', 0)}/{counts.get('total', 0)} done, "
@@ -4485,13 +4478,30 @@ def translate_book_batch(book, args, glossary_text, cast_always, cast_phases, ca
     requests = []
     plan = []
     cast_static = "\n".join(cast_always)
-    anchors_text = ""
-    if getattr(args, "anchors", None):
-        try:
-            anchors_text = _read_clean(args.anchors)
-        except OSError:
-            anchors_text = ""
+    anchors_text = _read_anchors(args)
+
+    def review(doc, html, cast_text, cast_hint, memory_text):
+        """QA, fix round and polish of one translated chapter (always sync)."""
+        html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
+                                             cast_text, cast_hint, instructions_text,
+                                             memory_text=memory_text)
+        if err:
+            print(f"  {doc}: QA failed ({err})", file=sys.stderr)
+        elif note:
+            print(f"  {doc}: {note}")
+        if getattr(args, "polish", False):
+            html, note, err = polish_chapter(
+                book, doc, html, args, glossary_text, cast_text,
+                instructions_text, memory_text=memory_text, anchors_text=anchors_text)
+            if err:
+                print(f"  {doc}: polish failed ({err})", file=sys.stderr)
+            elif note:
+                print(f"  {doc}: {note}")
+        changed[doc] = html.encode("utf-8")
+
     for i, doc in enumerate(book["spine"], 1):
+        cast_text, cast_hint = cast_for_chapter(cast_always, cast_phases, i, cast_povs)
+        memory_text = memory_for_chapter(memory, i, getattr(args, "dst", "")) if memory else ""
         cache_path = _doc_cache_path(args.cache_dir, doc)
         if args.cache_dir and not args.no_cache:
             html = _read_cache_html(cache_path)
@@ -4499,32 +4509,9 @@ def translate_book_batch(book, args, glossary_text, cast_always, cast_phases, ca
                 # A cached chapter still needs the per-chapter QA when it has no
                 # report yet; without this the batch path would never review a
                 # book that was translated before QA existed.
-                cast_text, cast_hint = cast_for_chapter(cast_always, cast_phases, i, cast_povs)
-                memory_text = memory_for_chapter(memory, i, getattr(args, "dst", "")) if memory else ""
-                if memory_text:
-                    html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
-                                                         cast_text, cast_hint, instructions_text,
-                                                         memory_text=memory_text)
-                else:
-                    html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
-                                                         cast_text, cast_hint, instructions_text)
-                if err:
-                    print(f"  {doc}: QA failed ({err})", file=sys.stderr)
-                elif note:
-                    print(f"  {doc}: {note}")
-                if getattr(args, "polish", False):
-                    html, pnote, perr = polish_chapter(
-                        book, doc, html, args, glossary_text, cast_text,
-                        instructions_text, memory_text=memory_text, anchors_text=anchors_text)
-                    if perr:
-                        print(f"  {doc}: polish failed ({perr})", file=sys.stderr)
-                    elif pnote:
-                        print(f"  {doc}: {pnote}")
-                changed[doc] = html.encode("utf-8")
+                review(doc, html, cast_text, cast_hint, memory_text)
                 continue
-        cast_text, cast_hint = cast_for_chapter(cast_always, cast_phases, i, cast_povs)
         dynamic_cast = cast_dynamic_for_chapter(cast_phases, cast_povs, i)
-        memory_text = memory_for_chapter(memory, i, getattr(args, "dst", "")) if memory else ""
         prepared = _prepare_document(
             book, doc, args, glossary_text, cast_static, cast_hint,
             instructions_text, memory_text=memory_text, anchors_text=anchors_text,
@@ -4574,45 +4561,32 @@ def translate_book_batch(book, args, glossary_text, cast_always, cast_phases, ca
     retried = 0
     for plan_index, (doc, cache_path, soup, jobs, system, fallback_system,
                      cast_text, cast_hint, memory_text) in enumerate(plan):
-        for chunk_index, (chunk, sources, tables, chunk_ctx) in enumerate(jobs):
-            item = results.get(f"{plan_index}:{chunk_index}") or {}
-            response = item.get("response") or {}
-            content = None
-            if response.get("status_code") == 200:
-                choices = (response.get("body") or {}).get("choices") or [{}]
-                content = (choices[0].get("message") or {}).get("content")
-            translations = parse_chunk_answer(content, sources)
-            if translations is None:
-                retried += 1
-                translations = translate_chunk(
-                    args.model, system, fallback_system, sources, args.temperature,
-                    args.max_tokens, args.timeout, args.retries, "openrouter",
-                    getattr(args, "openrouter_delay", 0.0), 0.0,
-                    context=chunk_ctx)
-            translations = strip_copied_context(translations, chunk_ctx)
-            apply_translations(chunk, tables, translations)
-        html = finish_document(soup, args, system, fallback_system, cache_path,
-                               glossary_text=glossary_text)
-        if memory_text:
-            html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
-                                                 cast_text, cast_hint, instructions_text,
-                                                 memory_text=memory_text)
-        else:
-            html, note, err = qa_and_fix_chapter(book, doc, html, args, glossary_text,
-                                                 cast_text, cast_hint, instructions_text)
-        if err:
-            print(f"  {doc}: QA failed ({err})", file=sys.stderr)
-        elif note:
-            print(f"  {doc}: {note}")
-        if getattr(args, "polish", False):
-            html, pnote, perr = polish_chapter(
-                book, doc, html, args, glossary_text, cast_text,
-                instructions_text, memory_text=memory_text, anchors_text=anchors_text)
-            if perr:
-                print(f"  {doc}: polish failed ({perr})", file=sys.stderr)
-            elif pnote:
-                print(f"  {doc}: {pnote}")
-        changed[doc] = html.encode("utf-8")
+        try:
+            for chunk_index, (chunk, sources, tables, chunk_ctx) in enumerate(jobs):
+                item = results.get(f"{plan_index}:{chunk_index}") or {}
+                response = item.get("response") or {}
+                content = None
+                if response.get("status_code") == 200:
+                    choices = (response.get("body") or {}).get("choices") or [{}]
+                    content = (choices[0].get("message") or {}).get("content")
+                translations = parse_chunk_answer(content, sources)
+                if translations is not None:
+                    translations = strip_copied_context(translations, chunk_ctx)
+                else:
+                    retried += 1
+                    translations = translate_chunk(
+                        args.model, system, fallback_system, sources, args.temperature,
+                        args.max_tokens, args.timeout, args.retries, "openrouter",
+                        getattr(args, "openrouter_delay", 0.0), 0.0,
+                        context=chunk_ctx)
+                apply_translations(chunk, tables, translations)
+            html = finish_document(soup, args, system, fallback_system, cache_path,
+                                   glossary_text=glossary_text)
+        except Exception as e:
+            # Same as the sync path: the other chapters are already paid for.
+            print(f"  {doc}: FAILED ({e})", file=sys.stderr)
+            continue
+        review(doc, html, cast_text, cast_hint, memory_text)
     if retried:
         print(f"  {retried} chunk(s) had no usable batch result; retried on the sync API")
     return changed
@@ -4628,8 +4602,7 @@ def build_glossary(book: dict, args) -> list:
     """
     docs = []
     for name in book["spine"]:
-        low = name.lower()
-        if any(k in low for k in ("cover", "copyright", "signup", "colophon", "title", "toc", "nav")):
+        if _memory_skip_doc(name):
             continue
         docs.append(name)
         if len(docs) >= 3:
@@ -4649,15 +4622,13 @@ def build_glossary(book: dict, args) -> list:
     )
 
     def call(sys_prompt, user):
-        opencode_kw = ({"opencode_delay": getattr(args, "opencode_delay", 0.0)}
-                       if is_opencode_provider(args.provider) else {})
         try:
             return translate(model=args.model, system=sys_prompt, user=user,
                              temperature=args.temperature, max_tokens=args.max_tokens,
                              timeout=args.timeout, json_mode=False,
                              provider=args.provider, openrouter_delay=getattr(args, "openrouter_delay", 0.0),
                              deepseek_delay=getattr(args, "deepseek_delay", 0.0),
-                             **opencode_kw)
+                             opencode_delay=getattr(args, "opencode_delay", 0.0))
         except (ServerError, BackendRequest, RuntimeError) as e:
             print(f"  [warn] glossary call failed: {e}", file=sys.stderr)
             return ""
@@ -4671,23 +4642,26 @@ def build_glossary(book: dict, args) -> list:
             continue
         resp = call(extract_sys, text[:6000])
         try:
-            terms = json.loads(resp).get("terms") or []
+            terms = json.loads(_strip_fence(resp)).get("terms") or []
         except Exception:
             print(f"  [warn] glossary extraction JSON for {name}: {resp[:120]!r}", file=sys.stderr)
             continue
-        terms = [t for t in terms if t and t not in seen]
+        terms = [t for t in dict.fromkeys(filter(lambda t: isinstance(t, str), terms))
+                 if t and t not in seen]
         if not terms:
             continue
-        seen.update(terms)
         tr = call(translate_sys, "\n".join(terms))
         try:
-            items = json.loads(tr).get("translations") or []
+            items = json.loads(_strip_fence(tr)).get("translations") or []
         except Exception:
             print(f"  [warn] glossary translation JSON for {name}: {tr[:120]!r}", file=sys.stderr)
             continue
+        seen.update(terms)
         for it in items:
-            src = (it.get("term") or "").strip()
-            dst = (it.get("translation") or "").strip()
+            if not isinstance(it, dict):
+                continue
+            src = str(it.get("term") or "").strip()
+            dst = str(it.get("translation") or "").strip()
             if src and dst and "\t" not in src and "\t" not in dst:
                 out.append(f"{src}\t{dst}")
     return out
@@ -4983,7 +4957,7 @@ def run_self_test() -> int:
     soup2 = BeautifulSoup("<p>weird [[b> and ]] <i>x</i><br/></p>", "html.parser")
     block2 = soup2.find("p")
     table2 = {}
-    text2, ok3 = protect_inline("".join(str(c) for c in block2.contents), table2)
+    text2, ok3 = protect_inline(block2.decode_contents(), table2)
     rewrite_block(block2, text2, table2)
     check("source brackets escaped, tags kept",
           not ok3 and "[[b> and ]]" in block2.get_text(" ", strip=True)

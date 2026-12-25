@@ -45,7 +45,8 @@
   mới fallback dịch lại cả chương (`QA_FIX_HEADER`, `cache_write=False` rồi
   validate). Candidate bị reject → giữ bản cũ, note `fix rejected`, state còn
   `open_high`. Không QA lại sau khi sửa; bản trước giữ ở `<doc>.pre-fix.html`.
-  `--no-qa-fix` để tắt. `qa_high_errors()` trả [] khi report hỏng; gọi không
+  `--no-qa-fix` để tắt. `qa_high_errors()` trả [] khi report hỏng (JSON hỏng không
+  được ghi thành `.qa.json`, lần chạy sau review lại); gọi không
   truyền text giữ hành vi cũ. Report là `{"errors": [...]}`; mảng trần cũ vẫn
   đọc (`_qa_items`).
 - `<doc>.qa_state.json` tách `qa_open_high` + `lint_high` → `open_high` sau mỗi
