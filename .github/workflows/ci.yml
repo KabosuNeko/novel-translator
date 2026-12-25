@@ -69,7 +69,8 @@ jobs:
           import translate_epub as te
 
           def fake(model, system, user, temperature, max_tokens, timeout, json_mode=False,
-                   provider="openrouter", openrouter_delay=0.0, deepseek_delay=0.0):
+                   provider="openrouter", openrouter_delay=0.0, deepseek_delay=0.0,
+                   opencode_delay=0.0):
               if user.startswith("SOURCE:"):
                   return '{"errors": []}'          # QA reports no findings
               items = json.loads(user)["b"]
